@@ -104,7 +104,7 @@ def test_find_streamer_highlights_parses_clamps_and_trims() -> None:
         client=fake_client,
     )
 
-    assert captured_kwargs["model"] == "gemini-2.5-flash"
+    assert captured_kwargs["model"] == "gemini-3.5-flash-lite"
     assert captured_kwargs["config"] == {
         "response_mime_type": "application/json",
         "response_schema": HighlightResponse,

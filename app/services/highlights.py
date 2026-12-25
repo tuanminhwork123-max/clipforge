@@ -90,7 +90,7 @@ def find_streamer_highlights(
     max_clips: int = 8,
     client: Any = None,
 ) -> list[ClipSuggestion]:
-    """Scan stream heatmap + transcript with Gemini 2.5 Flash and return clamped clip suggestions."""
+    """Scan stream heatmap + transcript with Gemini 3.5 Flash Lite and return clamped clip suggestions."""
     transcript_lines = _format_transcript(meta.transcript_segments)
     if max_clips <= 0 or (not meta.heatmap and not transcript_lines):
         return []
@@ -117,7 +117,7 @@ def find_streamer_highlights(
 
     try:
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
             config={
                 "response_mime_type": "application/json",
