@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any, Callable
+import uuid
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Response
+
+from app.config import Settings
+from app.routes import get_settings_dep, get_store, utc_now_iso
+from app.schemas import (
+    AppError,
+    BatchExportRequest,
+    Clip,
+    CreateClipRequest,
+    Project,
+    UpdateClipRequest,
+)
+from app.services.renderer import render_streamer_short
+from app.services.transcriber import transcribe_segment
+from app.services.youtube import download_clip_segment
+from app.store import AppStore
+
+router = APIRouter(prefix="/api/projects", tags=["clips"])
+
+
+def _require_project(store: AppStore, project_id: str) -> Project:
+    project = store.get_project(project_id)
+    if project is None:
+        raise AppError(404, "NOT_FOUND", f"Project '{project_id}' not found")
+    return project
+
+
+def _find_clip(project: Project, clip_id: str) -> tuple[int, Clip]:
+    for idx, clip in enumerate(project.clips):
+        if clip.id == clip_id:
+            return idx, clip
+    raise AppError(404, "NOT_FOUND", f"Clip '{clip_id}' not found in project '{project.id}'")
+
+
+def _request_hash(route_tag: str, project_id: str, payload: Any) -> str:
+    canonical = json.dumps(
+        {"route": route_tag, "projectId": project_id, "payload": payload},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _ensure_segment(project: Project, clip: Clip, settings: Settings) -> Path:
+    segment_path = settings.cache_dir / f"{project.id}_{clip.id}.mp4"
+    if not segment_path.is_file():
+        download_clip_segment(
+            project.youtube_url,
+            clip.start_sec,
+            clip.end_sec,
+            segment_path,
+            settings.ffmpeg_path,
+        )
+    return segment_path
+
+
+def _run_job(
+    store: AppStore,
+    job_id: str,
+    idempotency_key: str | None,
+    work: Callable[[], dict[str, Any]],
+) -> None:
+    try:
+        result = work()
+        store.update_job(job_id, status="COMPLETED", progress=100, result=result)
+        store.complete_idempotency(
+            idempotency_key,
+            job_id,
+            {"jobId": job_id, "status": "IN_PROGRESS"},
+        )
+    except AppError as exc:
+        store.update_job(
+            job_id,
+            status="FAILED",
+            error={"code": exc.code, "message": exc.message},
+        )
+        store.fail_idempotency(idempotency_key)
+    except Exception as exc:
+        store.update_job(
+            job_id,
+            status="FAILED",
+            error={"code": "JOB_ERROR", "message": str(exc)},
+        )
+        store.fail_idempotency(idempotency_key)
+
+
+def _enqueue_job(
+    store: AppStore,
+    background_tasks: BackgroundTasks,
+    job_type: str,
+    idempotency_key: str | None,
+    req_hash: str,
+    worker: Callable[[str], None],
+) -> dict[str, str]:
+    cached = store.claim_idempotency(idempotency_key, req_hash)
+    if cached is not None:
+        return cached
+
+    job = store.create_job(job_type)
+    try:
+        background_tasks.add_task(worker, job.id)
+    except Exception:
+        store.fail_idempotency(idempotency_key)
+        raise
+    return {"jobId": job.id, "status": "IN_PROGRESS"}
+
+
+@router.post("/{project_id}/clips", status_code=201, response_model=Clip)
+def create_clip(
+    project_id: str,
+    payload: CreateClipRequest,
+    store: AppStore = Depends(get_store),
+) -> Clip:
+    """Create a manual clip range on an existing project."""
+    project = _require_project(store, project_id)
+    title = (
+        payload.title.strip()
+        if payload.title and payload.title.strip()
+        else f"Clip {len(project.clips) + 1}"
+    )
+    clip = Clip(
+        id=uuid.uuid4().hex[:12],
+        title=title,
+        start_sec=payload.start_sec,
+        end_sec=payload.end_sec,
+        hook_text=payload.hook_text or "",
+    )
+    project.clips.append(clip)
+    project.updated_at = utc_now_iso()
+    store.save_project(project)
+    return clip
+
+
+@router.patch("/{project_id}/clips/{clip_id}", response_model=Clip)
+def update_clip(
+    project_id: str,
+    clip_id: str,
+    payload: UpdateClipRequest,
+    store: AppStore = Depends(get_store),
+    settings: Settings = Depends(get_settings_dep),
+) -> Clip:
+    """Update a clip's title, boundaries, hook text, or subtitle cues."""
+    project = _require_project(store, project_id)
+    idx, clip = _find_clip(project, clip_id)
+
+    new_start = payload.start_sec if payload.start_sec is not None else clip.start_sec
+    new_end = payload.end_sec if payload.end_sec is not None else clip.end_sec
+    if new_end <= new_start:
+        raise AppError(422, "VALIDATION_ERROR", "endSec must be greater than startSec")
+
+    if (new_start, new_end) != (clip.start_sec, clip.end_sec):
+        (settings.cache_dir / f"{project.id}_{clip.id}.mp4").unlink(missing_ok=True)
+
+    updates = {
+        field: value
+        for field in ("title", "start_sec", "end_sec", "hook_text", "subtitles")
+        if (value := getattr(payload, field)) is not None
+    }
+    updated_clip = clip.model_copy(update=updates)
+    project.clips[idx] = updated_clip
+    project.updated_at = utc_now_iso()
+    store.save_project(project)
+    return updated_clip
+
+
+@router.delete("/{project_id}/clips/{clip_id}", status_code=204)
+def delete_clip(
+    project_id: str,
+    clip_id: str,
+    store: AppStore = Depends(get_store),
+) -> Response:
+    """Idempotently remove a clip from an existing project."""
+    project = _require_project(store, project_id)
+    remaining = [clip for clip in project.clips if clip.id != clip_id]
+    if len(remaining) != len(project.clips):
+        project.clips = remaining
+        project.updated_at = utc_now_iso()
+        store.save_project(project)
+    return Response(status_code=204)
+
+
+@router.post("/{project_id}/clips/{clip_id}/transcribe", status_code=202)
+def transcribe_clip(
+    project_id: str,
+    clip_id: str,
+    background_tasks: BackgroundTasks,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    store: AppStore = Depends(get_store),
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, str]:
+    """Queue a background Whisper transcription job for a clip."""
+    project = _require_project(store, project_id)
+    _find_clip(project, clip_id)
+
+    def worker(job_id: str) -> None:
+        def work() -> dict[str, Any]:
+            store.update_job(job_id, progress=10)
+            proj = _require_project(store, project_id)
+            idx, clip = _find_clip(proj, clip_id)
+            segment_path = _ensure_segment(proj, clip, settings)
+
+            store.update_job(job_id, progress=40)
+            cues = transcribe_segment(segment_path, model_name=settings.whisper_model)
+
+            latest = _require_project(store, project_id)
+            latest_idx, latest_clip = _find_clip(latest, clip_id)
+            latest.clips[latest_idx] = latest_clip.model_copy(update={"subtitles": cues})
+            latest.updated_at = utc_now_iso()
+            store.save_project(latest)
+
+            return {
+                "clipId": clip_id,
+                "subtitleCount": len(cues),
+                "subtitles": [cue.model_dump(by_alias=True) for cue in cues],
+            }
+
+        _run_job(store, job_id, idempotency_key, work)
+
+    return _enqueue_job(
+        store,
+        background_tasks,
+        "transcribe",
+        idempotency_key,
+        _request_hash("transcribe", project_id, clip_id),
+        worker,
+    )
+
+
+def _render_single_clip(
+    store: AppStore,
+    settings: Settings,
+    project_id: str,
+    clip_id: str,
+) -> str:
+    proj = _require_project(store, project_id)
+    _, clip = _find_clip(proj, clip_id)
+    segment_path = _ensure_segment(proj, clip, settings)
+
+    output_filename = f"{proj.id}_{clip.id}.mp4"
+    output_path = settings.outputs_dir / output_filename
+    render_streamer_short(
+        input_path=segment_path,
+        output_path=output_path,
+        hook_text=clip.hook_text,
+        cues=clip.subtitles,
+        ffmpeg_path=settings.ffmpeg_path,
+        prefer_nvenc=settings.nvenc_available,
+    )
+
+    latest = _require_project(store, project_id)
+    latest_idx, latest_clip = _find_clip(latest, clip_id)
+    latest.clips[latest_idx] = latest_clip.model_copy(
+        update={"output_filename": output_filename}
+    )
+    latest.updated_at = utc_now_iso()
+    store.save_project(latest)
+    return output_filename
+
+
+@router.post("/{project_id}/clips/{clip_id}/export", status_code=202)
+def export_clip(
+    project_id: str,
+    clip_id: str,
+    background_tasks: BackgroundTasks,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    store: AppStore = Depends(get_store),
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, str]:
+    """Queue a background FFmpeg vertical Short export job for a single clip."""
+    project = _require_project(store, project_id)
+    _find_clip(project, clip_id)
+
+    def worker(job_id: str) -> None:
+        def work() -> dict[str, Any]:
+            store.update_job(job_id, progress=10)
+            output_filename = _render_single_clip(store, settings, project_id, clip_id)
+            return {"clipId": clip_id, "outputFilename": output_filename}
+
+        _run_job(store, job_id, idempotency_key, work)
+
+    return _enqueue_job(
+        store,
+        background_tasks,
+        "export",
+        idempotency_key,
+        _request_hash("export", project_id, clip_id),
+        worker,
+    )
+
+
+@router.post("/{project_id}/export-batch", status_code=202)
+def export_batch(
+    project_id: str,
+    payload: BatchExportRequest,
+    background_tasks: BackgroundTasks,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    store: AppStore = Depends(get_store),
+    settings: Settings = Depends(get_settings_dep),
+) -> dict[str, str]:
+    """Queue a background batch render job for multiple clips in a project."""
+    project = _require_project(store, project_id)
+    clip_ids = list(dict.fromkeys(payload.clip_ids))
+    for cid in clip_ids:
+        _find_clip(project, cid)
+
+    def worker(job_id: str) -> None:
+        def work() -> dict[str, Any]:
+            outputs: list[dict[str, str]] = []
+            total = len(clip_ids)
+            for idx, cid in enumerate(clip_ids):
+                output_filename = _render_single_clip(store, settings, project_id, cid)
+                outputs.append({"clipId": cid, "outputFilename": output_filename})
+                store.update_job(job_id, progress=int(((idx + 1) / total) * 95))
+            return {"outputs": outputs}
+
+        _run_job(store, job_id, idempotency_key, work)
+
+    return _enqueue_job(
+        store,
+        background_tasks,
+        "export-batch",
+        idempotency_key,
+        _request_hash("export-batch", project_id, sorted(payload.clip_ids)),
+        worker,
+    )

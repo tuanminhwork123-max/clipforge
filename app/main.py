@@ -10,6 +10,9 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import Settings, get_settings
+from app.routes.clips import router as clips_router
+from app.routes.jobs import router as jobs_router
+from app.routes.projects import router as projects_router
 from app.schemas import APIErrorDetail, APIErrorResponse, AppError
 from app.store import AppStore
 
@@ -91,12 +94,9 @@ def create_app(
             "geminiConfigured": active_settings.gemini_configured,
         }
 
-    @application.get("/api/projects/{project_id}")
-    def get_project(project_id: str) -> dict[str, Any]:
-        project = active_store.get_project(project_id)
-        if project is None:
-            raise AppError(404, "NOT_FOUND", f"Project '{project_id}' not found")
-        return project.model_dump(by_alias=True)
+    application.include_router(projects_router)
+    application.include_router(clips_router)
+    application.include_router(jobs_router)
 
     return application
 
