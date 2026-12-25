@@ -15,7 +15,10 @@ from app.config import Settings, get_settings
 from app.routes.clips import router as clips_router
 from app.routes.jobs import router as jobs_router
 from app.routes.projects import router as projects_router
-from app.schemas import APIErrorDetail, APIErrorResponse, AppError
+from app.routes.social import router as social_router
+from app.schemas import APIErrorDetail, APIErrorResponse, AppError, SocialPlatform
+from app.services.publishers import SocialPublisher, get_publishers
+from app.services.publishers.token_store import SocialTokenStore
 from app.store import AppStore
 
 
@@ -42,10 +45,16 @@ def _error_response(
 def create_app(
     store: AppStore | None = None,
     settings: Settings | None = None,
+    token_store: SocialTokenStore | None = None,
+    publishers: dict[SocialPlatform, SocialPublisher] | None = None,
 ) -> FastAPI:
     """Create and configure the ClipForge FastAPI application."""
     active_settings = settings or get_settings()
     active_store = store or AppStore(active_settings.data_dir)
+    active_token_store = token_store or SocialTokenStore(active_settings.secrets_dir)
+    active_publishers = (
+        publishers if publishers is not None else get_publishers(active_settings)
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -55,6 +64,8 @@ def create_app(
     application = FastAPI(title="ClipForge", lifespan=lifespan)
     application.state.settings = active_settings
     application.state.store = active_store
+    application.state.token_store = active_token_store
+    application.state.publishers = active_publishers
 
     @application.exception_handler(AppError)
     async def _handle_app_error(_: Request, exc: AppError) -> JSONResponse:
@@ -99,6 +110,7 @@ def create_app(
     application.include_router(projects_router)
     application.include_router(clips_router)
     application.include_router(jobs_router)
+    application.include_router(social_router)
 
     web_dir = Path(__file__).resolve().parent.parent / "web"
     if web_dir.is_dir():

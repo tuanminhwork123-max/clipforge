@@ -156,3 +156,48 @@ class UpdateClipRequest(CamelModel):
 
 class BatchExportRequest(CamelModel):
     clip_ids: list[str] = Field(min_length=1)
+
+
+SocialPlatform = Literal["youtube", "tiktok", "facebook", "instagram"]
+PrivacyMode = Literal["PUBLIC", "PRIVATE", "DRAFT"]
+
+
+class AccountCapabilities(CamelModel):
+    supports_direct_public: bool
+    supports_draft: bool
+    notes: str = ""
+
+
+class SocialAccountStatus(CamelModel):
+    platform: SocialPlatform
+    connected: bool
+    account_name: str | None = None
+    expires_at: str | None = None
+    capabilities: AccountCapabilities
+
+
+class SocialAccountsResponse(CamelModel):
+    accounts: list[SocialAccountStatus]
+
+
+class SocialConnectRequest(CamelModel):
+    redirect_uri: str | None = None
+
+
+class SocialConnectResponse(CamelModel):
+    auth_url: str
+    state: str
+
+
+class PublishRequest(CamelModel):
+    platforms: list[SocialPlatform] = Field(min_length=1)
+    title: str = Field(min_length=1)
+    description: str = ""
+    privacy: PrivacyMode = "PRIVATE"
+
+
+class PublishOutcome(CamelModel):
+    status: Literal["SUCCEEDED", "FAILED"]
+    post_id: str | None = None
+    post_url: str | None = None
+    error: str | None = None

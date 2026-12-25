@@ -57,6 +57,13 @@ class Settings:
     gemini_api_key: str = ""
     whisper_model: str = "medium"
     port: int = 8000
+    youtube_client_id: str = ""
+    youtube_client_secret: str = ""
+    tiktok_client_key: str = ""
+    tiktok_client_secret: str = ""
+    meta_app_id: str = ""
+    meta_app_secret: str = ""
+    oauth_base_url: str = "http://127.0.0.1:8000"
 
     @property
     def projects_dir(self) -> Path:
@@ -114,4 +121,12 @@ def get_settings() -> Settings:
         gemini_api_key=os.getenv("GEMINI_API_KEY", ""),
         whisper_model=os.getenv("WHISPER_MODEL", "medium") or "medium",
         port=port,
+        youtube_client_id=os.getenv("YOUTUBE_CLIENT_ID", ""),
+        youtube_client_secret=os.getenv("YOUTUBE_CLIENT_SECRET", ""),
+        tiktok_client_key=os.getenv("TIKTOK_CLIENT_KEY", ""),
+        tiktok_client_secret=os.getenv("TIKTOK_CLIENT_SECRET", ""),
+        meta_app_id=os.getenv("META_APP_ID", ""),
+        meta_app_secret=os.getenv("META_APP_SECRET", ""),
+        oauth_base_url=os.getenv("OAUTH_BASE_URL", "http://127.0.0.1:8000")
+        or "http://127.0.0.1:8000",
     )
