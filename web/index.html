@@ -31,6 +31,15 @@
         <select id="projectSelect" class="project-select">
           <option value="">-- Project da luu --</option>
         </select>
+        <button id="socialAccountsBtn" type="button" class="btn btn-secondary btn-sm" aria-haspopup="dialog" aria-controls="socialAccountsPanel">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Social Accounts</span>
+          <span id="socialConnectedBadge" class="social-count-badge">0/4</span>
+        </button>
       </div>
     </div>
   </header>
@@ -241,9 +250,106 @@
           <div class="progress-track"><div id="exportProgressBar" class="progress-fill"></div></div>
         </div>
         <div id="singleOutputLinks" class="output-links"></div>
+
+        <div class="publish-cta-group">
+          <button id="publishClipBtn" type="button" class="btn btn-accent" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M22 2L11 13" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M22 2l-7 20-4-9-9-4 20-7z" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Publish to Social</span>
+          </button>
+          <p id="publishClipHint" class="clip-meta">Export MP4 truoc de bat tinh nang dang Social.</p>
+        </div>
       </aside>
     </section>
   </main>
+
+  <!-- Social Accounts Slide-over Drawer -->
+  <div id="socialAccountsPanel" class="overlay-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="socialAccountsHeading">
+    <div class="drawer-panel">
+      <div class="modal-header">
+        <div>
+          <h2 id="socialAccountsHeading" class="panel-title">Social Accounts</h2>
+          <p class="clip-meta">Ket noi kenh OAuth local (token luu an toan tren server).</p>
+        </div>
+        <button id="closeSocialPanelBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Dong Social Accounts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
+      <ul id="socialAccountsList" class="social-accounts-list"></ul>
+    </div>
+  </div>
+
+  <!-- Multi-Platform Publish Modal -->
+  <div id="publishModal" class="overlay-backdrop overlay-center hidden" role="dialog" aria-modal="true" aria-labelledby="publishModalHeading">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="publishModalHeading" class="panel-title">Publish Clip to Social</h2>
+          <p id="publishClipContext" class="clip-meta"></p>
+        </div>
+        <button id="closePublishModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Dong cua so Publish">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="publishForm" class="publish-form">
+        <div class="field-group">
+          <span class="field-label">Target Platforms</span>
+          <div id="publishPlatformsGroup" class="publish-platforms-grid"></div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="publishTitleInput">Title</label>
+          <input id="publishTitleInput" name="title" type="text" class="input-control" maxlength="100" required />
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="publishCaptionInput">Caption</label>
+          <textarea id="publishCaptionInput" name="caption" class="textarea-control" rows="3" placeholder="Mo ta clip..."></textarea>
+        </div>
+
+        <div class="trim-grid">
+          <div class="field-group">
+            <label class="field-label" for="publishHashtagsInput">Hashtags</label>
+            <input id="publishHashtagsInput" name="hashtags" type="text" class="input-control" value="#shorts #gaming" />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="publishPrivacySelect">Privacy</label>
+            <select id="publishPrivacySelect" name="privacy" class="input-control">
+              <option value="PRIVATE" selected>PRIVATE (Recommended for test)</option>
+              <option value="DRAFT">DRAFT (Creator inbox)</option>
+              <option value="PUBLIC">PUBLIC</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="modal-actions">
+          <button id="cancelPublishBtn" type="button" class="btn btn-ghost">Cancel</button>
+          <button id="publishSubmitBtn" type="submit" class="btn btn-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M22 2L11 13" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M22 2l-7 20-4-9-9-4 20-7z" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Publish Now</span>
+          </button>
+        </div>
+      </form>
+
+      <div id="publishProgressWrap" class="progress-box hidden">
+        <span id="publishProgressLabel" class="clip-meta">Publishing...</span>
+        <div class="progress-track"><div id="publishProgressBar" class="progress-fill"></div></div>
+      </div>
+
+      <ul id="publishResultsList" class="publish-results-list"></ul>
+    </div>
+  </div>
 
   <div id="toastRegion" class="toast-region hidden" role="status" aria-live="polite"></div>
 

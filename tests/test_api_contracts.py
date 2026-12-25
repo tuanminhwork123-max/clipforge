@@ -275,6 +275,7 @@ def test_static_assets_and_design_system_compliance(tmp_path: Path) -> None:
         "/static/js/api.js",
         "/static/js/player.js",
         "/static/js/editor.js",
+        "/static/js/social.js",
         "/static/js/app.js",
     ]
     for asset_path in assets:
@@ -282,6 +283,7 @@ def test_static_assets_and_design_system_compliance(tmp_path: Path) -> None:
         assert res.status_code == 200, f"Missing static asset: {asset_path}"
 
     repo_root = Path(__file__).resolve().parents[1]
+    assert (repo_root / "web" / "js" / "social.js").is_file()
     master_tokens = (repo_root / "design-system" / "clipforge" / "tokens.css").read_text(encoding="utf-8")
     web_tokens = (repo_root / "web" / "css" / "tokens.css").read_text(encoding="utf-8")
     assert web_tokens == master_tokens
@@ -299,5 +301,25 @@ def test_static_assets_and_design_system_compliance(tmp_path: Path) -> None:
     for ui_file in [repo_root / "web" / "index.html", *(repo_root / "web" / "js").glob("*.js")]:
         content = ui_file.read_text(encoding="utf-8")
         assert not emoji_pattern.search(content), f"Emoji detected in {ui_file.name}"
+
+
+def test_studio_html_includes_social_connect_and_publish_ui(tmp_path: Path) -> None:
+    store = AppStore(tmp_path / "data")
+    app = create_app(store=store, settings=_make_settings(tmp_path))
+    client = TestClient(app)
+
+    res = client.get("/")
+    assert res.status_code == 200
+    for marker in (
+        'id="socialAccountsBtn"',
+        'id="socialAccountsPanel"',
+        'id="socialAccountsList"',
+        'id="publishClipBtn"',
+        'id="publishModal"',
+        'id="publishResultsList"',
+        'role="dialog"',
+        'aria-modal="true"',
+    ):
+        assert marker in res.text
 
 

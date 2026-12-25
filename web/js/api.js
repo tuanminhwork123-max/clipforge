@@ -75,6 +75,24 @@ export const api = {
       idempotent: true,
     }),
   getJob: (jobId) => requestJson(`/api/jobs/${encodeURIComponent(jobId)}`),
+  getSocialAccounts: () => requestJson("/api/social/accounts"),
+  connectSocialAccount: (platform) =>
+    requestJson(`/api/social/${encodeURIComponent(platform)}/connect`, {
+      method: "POST",
+    }),
+  disconnectSocialAccount: (platform) =>
+    requestJson(`/api/social/${encodeURIComponent(platform)}/disconnect`, {
+      method: "DELETE",
+    }),
+  publishClip: (projectId, clipId, payload) =>
+    requestJson(
+      `/api/projects/${encodeURIComponent(projectId)}/clips/${encodeURIComponent(clipId)}/publish`,
+      {
+        method: "POST",
+        body: payload,
+        idempotent: true,
+      }
+    ),
 };
 
 export async function pollJob(jobId, onProgress, intervalMs = 1000) {

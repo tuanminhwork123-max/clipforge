@@ -8,6 +8,7 @@ import {
   renderSubtitleTable,
 } from "./editor.js";
 import { ClipPlayerController } from "./player.js";
+import { initSocialUI } from "./social.js";
 
 const GEMINI_STORAGE_KEY = "clipforge.geminiApiKey";
 
@@ -59,6 +60,8 @@ const el = {
   exportProgressLabel: document.getElementById("exportProgressLabel"),
   exportProgressBar: document.getElementById("exportProgressBar"),
   singleOutputLinks: document.getElementById("singleOutputLinks"),
+  publishClipBtn: document.getElementById("publishClipBtn"),
+  publishClipHint: document.getElementById("publishClipHint"),
   toastRegion: document.getElementById("toastRegion"),
 };
 
@@ -98,12 +101,22 @@ function renderActiveClip() {
   const clip = getSelectedClip();
   const hasProject = Boolean(state.project);
   const hasClip = Boolean(clip);
+  const isExported = Boolean(clip?.outputFilename);
 
   el.addManualClipBtn.disabled = !hasProject;
   el.saveClipBtn.disabled = !hasClip;
   el.prepareSubtitlesBtn.disabled = !hasClip;
   el.exportClipBtn.disabled = !hasClip;
+  el.publishClipBtn.disabled = !isExported;
   el.batchExportBtn.disabled = !hasProject || state.batchIds.size === 0;
+
+  if (!hasClip) {
+    el.publishClipHint.textContent = "Chon clip va Export MP4 de dang len Social.";
+  } else if (!isExported) {
+    el.publishClipHint.textContent = "Export MP4 truoc de bat tinh nang dang Social.";
+  } else {
+    el.publishClipHint.textContent = `San sang dang: ${clip.outputFilename}`;
+  }
 
   renderClipList({
     container: el.clipList,
@@ -452,6 +465,14 @@ el.batchExportBtn.addEventListener("click", async () => {
 });
 
 // Init
+const socialUI = initSocialUI({ showToast });
+
+el.publishClipBtn.addEventListener("click", () => {
+  const clip = getSelectedClip();
+  if (!state.project || !clip) return;
+  socialUI.openPublishModal(state.project, clip);
+});
+
 const savedKey = localStorage.getItem(GEMINI_STORAGE_KEY);
 if (savedKey) {
   el.geminiKeyInput.value = savedKey;
