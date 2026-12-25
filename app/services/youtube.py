@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import html
+import json
+import math
+from pathlib import Path
+import re
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
+
+import yt_dlp
+from yt_dlp.utils import download_range_func
+
+from app.schemas import AppError, HeatmapPoint
+
+
+_YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YOUTUBE_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com",
+}
+_PATH_PREFIXES = ("live", "shorts", "embed", "v")
+_VTT_TIMESTAMP_RE = re.compile(
+    r"(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})"
+)
+_VTT_TAG_RE = re.compile(r"<[^>]+>")
+
+
+@dataclass
+class VideoMetadata:
+    """Extracted YouTube video context without downloading the full VOD."""
+
+    video_id: str
+    title: str
+    duration_sec: float
+    heatmap: list[HeatmapPoint] = field(default_factory=list)
+    transcript_segments: list[dict[str, Any]] = field(default_factory=list)
+
+
+def extract_youtube_id(url: str) -> str:
+    """Extract and validate an 11-character YouTube video ID from a URL."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Invalid YouTube URL")
+
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Invalid YouTube URL")
+
+    host = parsed.hostname.lower()
+    parts = [part for part in parsed.path.split("/") if part]
+    candidate: str | None = None
+
+    if host == "youtu.be":
+        if parts:
+            candidate = parts[0]
+    elif host in _YOUTUBE_HOSTS:
+        if parsed.path in {"/watch", ""}:
+            candidate = parse_qs(parsed.query).get("v", [None])[0]
+        elif len(parts) >= 2 and parts[0] in _PATH_PREFIXES:
+            candidate = parts[1]
+
+    if not candidate or not _YOUTUBE_ID_RE.fullmatch(candidate):
+        raise ValueError("Invalid YouTube URL")
+    return candidate
+
+
+def _default_subtitle_fetcher(url: str) -> str:
+    req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(req, timeout=15) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def _select_subtitle_track(info_dict: dict[str, Any]) -> dict[str, Any] | None:
+    """Choose the best subtitle track, preferring manual English JSON3 over auto VTT."""
+    for source_key in ("subtitles", "automatic_captions"):
+        tracks_by_lang = info_dict.get(source_key)
+        if not isinstance(tracks_by_lang, dict) or not tracks_by_lang:
+            continue
+
+        lang_candidates = [
+            lang
+            for lang in ("en", "en-US", "en-GB")
+            if lang in tracks_by_lang
+        ]
+        lang_candidates.extend(
+            lang
+            for lang in tracks_by_lang
+            if lang.startswith("en") and lang not in lang_candidates
+        )
+        if not lang_candidates:
+            lang_candidates = list(tracks_by_lang.keys())
+
+        for ext in ("json3", "vtt"):
+            for lang in lang_candidates:
+                tracks = tracks_by_lang.get(lang)
+                if not isinstance(tracks, list):
+                    continue
+                for track in tracks:
+                    if (
+                        isinstance(track, dict)
+                        and track.get("ext") == ext
+                        and (track.get("url") or track.get("data"))
+                    ):
+                        return track
+    return None
+
+
+def _parse_json3_subtitles(raw: str) -> list[dict[str, Any]]:
+    payload = json.loads(raw)
+    events = payload.get("events") if isinstance(payload, dict) else None
+    if not isinstance(events, list):
+        return []
+
+    segments: list[dict[str, Any]] = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        segs = event.get("segs")
+        if not isinstance(segs, list):
+            continue
+        text = " ".join(
+            "".join(str(seg.get("utf8", "")) for seg in segs if isinstance(seg, dict)).split()
+        )
+        if not text:
+            continue
+        t_start_ms = float(event.get("tStartMs", 0))
+        d_dur_ms = max(0.0, float(event.get("dDurationMs", 0)))
+        start_sec = max(0.0, round(t_start_ms / 1000.0, 3))
+        end_sec = max(start_sec, round((t_start_ms + d_dur_ms) / 1000.0, 3))
+        segments.append({"startSec": start_sec, "endSec": end_sec, "text": text})
+    return segments
+
+
+def _vtt_time_to_sec(hours: str | None, mins: str, secs: str, millis: str) -> float:
+    h = int(hours) if hours is not None else 0
+    return round(h * 3600 + int(mins) * 60 + int(secs) + int(millis) / 1000.0, 3)
+
+
+def _parse_vtt_subtitles(raw: str) -> list[dict[str, Any]]:
+    segments: list[dict[str, Any]] = []
+    lines = raw.splitlines()
+    i = 0
+    while i < len(lines):
+        match = _VTT_TIMESTAMP_RE.search(lines[i])
+        if not match:
+            i += 1
+            continue
+
+        start_sec = _vtt_time_to_sec(match.group(1), match.group(2), match.group(3), match.group(4))
+        end_sec = max(
+            start_sec,
+            _vtt_time_to_sec(match.group(5), match.group(6), match.group(7), match.group(8)),
+        )
+        i += 1
+        cue_lines: list[str] = []
+        while i < len(lines) and lines[i].strip():
+            cleaned = html.unescape(_VTT_TAG_RE.sub("", lines[i])).strip()
+            if cleaned:
+                cue_lines.append(cleaned)
+            i += 1
+
+        text = " ".join(" ".join(cue_lines).split())
+        if text and (not segments or segments[-1]["text"] != text):
+            segments.append({"startSec": start_sec, "endSec": end_sec, "text": text})
+    return segments
+
+
+def parse_heatmap_and_transcript(
+    info_dict: dict[str, Any],
+    subtitle_fetcher: Callable[[str], str] | None = None,
+) -> tuple[list[HeatmapPoint], list[dict[str, Any]]]:
+    """Parse yt-dlp heatmap buckets and best available subtitles without raising on missing data."""
+    heatmap: list[HeatmapPoint] = []
+    raw_heatmap = info_dict.get("heatmap")
+    if isinstance(raw_heatmap, list):
+        for item in raw_heatmap:
+            if not isinstance(item, dict):
+                continue
+            try:
+                start_sec = max(0.0, float(item.get("start_time", 0.0)))
+                end_sec = max(start_sec, float(item.get("end_time", start_sec)))
+                value = max(0.0, min(1.0, float(item.get("value", 0.0))))
+            except (TypeError, ValueError):
+                continue
+            heatmap.append(HeatmapPoint(start_sec=start_sec, end_sec=end_sec, value=value))
+
+    transcript: list[dict[str, Any]] = []
+    track = _select_subtitle_track(info_dict)
+    if track is not None:
+        fetcher = subtitle_fetcher or _default_subtitle_fetcher
+        try:
+            raw_text = str(track["data"]) if track.get("data") is not None else fetcher(str(track["url"]))
+            if track.get("ext") == "json3":
+                transcript = _parse_json3_subtitles(raw_text)
+            elif track.get("ext") == "vtt":
+                transcript = _parse_vtt_subtitles(raw_text)
+        except Exception:
+            transcript = []
+
+    return heatmap, transcript
+
+
+def fetch_video_context(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | None = None) -> VideoMetadata:
+    """Fetch video metadata, Most Replayed heatmap, and subtitles via yt-dlp without downloading."""
+    try:
+        video_id = extract_youtube_id(url)
+    except ValueError as exc:
+        raise AppError(400, "INVALID_YOUTUBE_URL", str(exc)) from exc
+
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "skip_download": True,
+    }
+    factory = ydl_factory or yt_dlp.YoutubeDL
+
+    try:
+        with factory(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except AppError:
+        raise
+    except Exception as exc:
+        raise AppError(
+            502,
+            "YOUTUBE_METADATA_ERROR",
+            f"Failed to fetch YouTube metadata: {exc}",
+        ) from exc
+
+    if not isinstance(info, dict):
+        raise AppError(502, "YOUTUBE_METADATA_ERROR", "YouTube metadata extraction returned no data")
+
+    heatmap, transcript = parse_heatmap_and_transcript(info)
+    return VideoMetadata(
+        video_id=str(info.get("id") or video_id),
+        title=str(info.get("title") or "Untitled Video"),
+        duration_sec=max(0.0, float(info.get("duration") or 0.0)),
+        heatmap=heatmap,
+        transcript_segments=transcript,
+    )
+
+
+def download_clip_segment(
+    url: str,
+    start_sec: float,
+    end_sec: float,
+    output_path: Path,
+    ffmpeg_path: str | None,
+    ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+) -> Path:
+    """Download a frame-accurate YouTube clip segment using yt-dlp download_range_func."""
+    if (
+        not math.isfinite(start_sec)
+        or not math.isfinite(end_sec)
+        or start_sec < 0
+        or end_sec <= start_sec
+    ):
+        raise AppError(
+            400,
+            "INVALID_CLIP_RANGE",
+            "endSec must be greater than startSec and startSec must be >= 0",
+        )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    ydl_opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
+        "outtmpl": str(output_path),
+        "merge_output_format": "mp4",
+        "overwrites": True,
+        "download_ranges": download_range_func(None, [(start_sec, end_sec)]),
+        "force_keyframes_at_cuts": True,
+    }
+    if ffmpeg_path:
+        ydl_opts["ffmpeg_location"] = str(Path(ffmpeg_path).parent)
+
+    factory = ydl_factory or yt_dlp.YoutubeDL
+    try:
+        with factory(ydl_opts) as ydl:
+            ydl.download([url])
+    except AppError:
+        raise
+    except Exception as exc:
+        raise AppError(
+            502,
+            "YOUTUBE_DOWNLOAD_ERROR",
+            f"Failed to download clip segment: {exc}",
+        ) from exc
+
+    if not output_path.exists():
+        raise AppError(
+            502,
+            "YOUTUBE_DOWNLOAD_ERROR",
+            "Clip segment download completed without producing output file",
+        )
+    return output_path
