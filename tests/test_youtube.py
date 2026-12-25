@@ -423,6 +423,9 @@ def test_ytdlp_cookie_options_file_browser_and_missing_file(tmp_path: Path) -> N
         cookies_file=str(cookies_file),
     )
     assert captured[-1]["cookiefile"] == str(cookies_file)
+    assert captured[-1]["ignore_no_formats_error"] is True
+    assert "node" in captured[-1]["js_runtimes"]
+    assert "ejs:github" in captured[-1]["remote_components"]
     assert "cookiesfrombrowser" not in captured[-1]
 
     download_clip_segment(
@@ -435,6 +438,8 @@ def test_ytdlp_cookie_options_file_browser_and_missing_file(tmp_path: Path) -> N
         cookies_file=str(cookies_file),
     )
     assert captured[-1]["cookiefile"] == str(cookies_file)
+    assert "node" in captured[-1]["js_runtimes"]
+    assert "ejs:github" in captured[-1]["remote_components"]
 
     with pytest.raises(AppError) as missing_err:
         fetch_video_context(
