@@ -29,7 +29,7 @@ def get_output_file(
     settings: Settings = Depends(get_settings_dep),
 ) -> FileResponse:
     """Stream a rendered MP4 output file safely from outputs_dir."""
-    if not filename or "/" in filename or "\\" in filename or ".." in filename:
+    if not filename or ".." in filename or any(ch in filename for ch in ("/", "\\", "\x00", ":")):
         raise AppError(400, "INVALID_FILENAME", "Invalid output filename")
 
     outputs_root = settings.outputs_dir.resolve()

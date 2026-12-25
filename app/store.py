@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import math
 import os
 from pathlib import Path
 import re
 import tempfile
 import threading
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 import uuid
 
 from app.schemas import AppError, JobState, Project, ProjectSummary
+
+T = TypeVar("T")
 
 
 class AppStore:
@@ -58,6 +61,19 @@ class AppStore:
     def save_project(self, project: Project) -> Project:
         with self._lock:
             return self._write_project_atomic(project)
+
+    def update_project(
+        self, project_id: str, mutator: Callable[[Project], T]
+    ) -> tuple[Project, T]:
+        """Atomically read, mutate, and persist a project under self._lock."""
+        with self._lock:
+            path = self._project_path(project_id)
+            if not path.is_file():
+                raise AppError(404, "NOT_FOUND", f"Project '{project_id}' not found")
+            project = Project.model_validate_json(path.read_text(encoding="utf-8"))
+            result = mutator(project)
+            saved = self._write_project_atomic(project)
+            return saved, result
 
     def get_project(self, project_id: str) -> Project | None:
         with self._lock:

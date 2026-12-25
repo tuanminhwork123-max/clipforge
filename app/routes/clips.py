@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import threading
 from typing import Any, Callable
 import uuid
 
@@ -24,6 +26,18 @@ from app.services.youtube import download_clip_segment
 from app.store import AppStore
 
 router = APIRouter(prefix="/api/projects", tags=["clips"])
+
+_SEGMENT_LOCKS: dict[str, threading.Lock] = {}
+_SEGMENT_LOCKS_GUARD = threading.Lock()
+
+
+def _segment_lock(key: str) -> threading.Lock:
+    with _SEGMENT_LOCKS_GUARD:
+        lock = _SEGMENT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _SEGMENT_LOCKS[key] = lock
+        return lock
 
 
 def _require_project(store: AppStore, project_id: str) -> Project:
@@ -51,15 +65,30 @@ def _request_hash(route_tag: str, project_id: str, payload: Any) -> str:
 
 def _ensure_segment(project: Project, clip: Clip, settings: Settings) -> Path:
     segment_path = settings.cache_dir / f"{project.id}_{clip.id}.mp4"
-    if not segment_path.is_file():
-        download_clip_segment(
-            project.youtube_url,
-            clip.start_sec,
-            clip.end_sec,
-            segment_path,
-            settings.ffmpeg_path,
+    if segment_path.is_file():
+        return segment_path
+
+    with _segment_lock(str(segment_path.resolve())):
+        if segment_path.is_file():
+            return segment_path
+
+        segment_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = segment_path.with_name(
+            f"{segment_path.stem}.{uuid.uuid4().hex[:8]}.part.mp4"
         )
-    return segment_path
+        try:
+            download_clip_segment(
+                project.youtube_url,
+                clip.start_sec,
+                clip.end_sec,
+                tmp_path,
+                settings.ffmpeg_path,
+            )
+            os.replace(tmp_path, segment_path)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+        return segment_path
 
 
 def _run_job(
@@ -120,23 +149,26 @@ def create_clip(
     store: AppStore = Depends(get_store),
 ) -> Clip:
     """Create a manual clip range on an existing project."""
-    project = _require_project(store, project_id)
-    title = (
-        payload.title.strip()
-        if payload.title and payload.title.strip()
-        else f"Clip {len(project.clips) + 1}"
-    )
-    clip = Clip(
-        id=uuid.uuid4().hex[:12],
-        title=title,
-        start_sec=payload.start_sec,
-        end_sec=payload.end_sec,
-        hook_text=payload.hook_text or "",
-    )
-    project.clips.append(clip)
-    project.updated_at = utc_now_iso()
-    store.save_project(project)
-    return clip
+
+    def mutator(project: Project) -> Clip:
+        title = (
+            payload.title.strip()
+            if payload.title and payload.title.strip()
+            else f"Clip {len(project.clips) + 1}"
+        )
+        clip = Clip(
+            id=uuid.uuid4().hex[:12],
+            title=title,
+            start_sec=payload.start_sec,
+            end_sec=payload.end_sec,
+            hook_text=payload.hook_text or "",
+        )
+        project.clips.append(clip)
+        project.updated_at = utc_now_iso()
+        return clip
+
+    _, created = store.update_project(project_id, mutator)
+    return created
 
 
 @router.patch("/{project_id}/clips/{clip_id}", response_model=Clip)
@@ -148,26 +180,30 @@ def update_clip(
     settings: Settings = Depends(get_settings_dep),
 ) -> Clip:
     """Update a clip's title, boundaries, hook text, or subtitle cues."""
-    project = _require_project(store, project_id)
-    idx, clip = _find_clip(project, clip_id)
 
-    new_start = payload.start_sec if payload.start_sec is not None else clip.start_sec
-    new_end = payload.end_sec if payload.end_sec is not None else clip.end_sec
-    if new_end <= new_start:
-        raise AppError(422, "VALIDATION_ERROR", "endSec must be greater than startSec")
+    def mutator(project: Project) -> tuple[Clip, bool]:
+        idx, clip = _find_clip(project, clip_id)
+        new_start = payload.start_sec if payload.start_sec is not None else clip.start_sec
+        new_end = payload.end_sec if payload.end_sec is not None else clip.end_sec
+        if new_end <= new_start:
+            raise AppError(422, "VALIDATION_ERROR", "endSec must be greater than startSec")
 
-    if (new_start, new_end) != (clip.start_sec, clip.end_sec):
-        (settings.cache_dir / f"{project.id}_{clip.id}.mp4").unlink(missing_ok=True)
+        updates = {
+            field: value
+            for field in ("title", "start_sec", "end_sec", "hook_text", "subtitles")
+            if (value := getattr(payload, field)) is not None
+        }
+        updated_clip = clip.model_copy(update=updates)
+        project.clips[idx] = updated_clip
+        project.updated_at = utc_now_iso()
+        range_changed = (new_start, new_end) != (clip.start_sec, clip.end_sec)
+        return updated_clip, range_changed
 
-    updates = {
-        field: value
-        for field in ("title", "start_sec", "end_sec", "hook_text", "subtitles")
-        if (value := getattr(payload, field)) is not None
-    }
-    updated_clip = clip.model_copy(update=updates)
-    project.clips[idx] = updated_clip
-    project.updated_at = utc_now_iso()
-    store.save_project(project)
+    _, (updated_clip, range_changed) = store.update_project(project_id, mutator)
+    if range_changed:
+        segment_path = settings.cache_dir / f"{project_id}_{clip_id}.mp4"
+        with _segment_lock(str(segment_path.resolve())):
+            segment_path.unlink(missing_ok=True)
     return updated_clip
 
 
@@ -178,12 +214,14 @@ def delete_clip(
     store: AppStore = Depends(get_store),
 ) -> Response:
     """Idempotently remove a clip from an existing project."""
-    project = _require_project(store, project_id)
-    remaining = [clip for clip in project.clips if clip.id != clip_id]
-    if len(remaining) != len(project.clips):
-        project.clips = remaining
-        project.updated_at = utc_now_iso()
-        store.save_project(project)
+
+    def mutator(project: Project) -> None:
+        remaining = [clip for clip in project.clips if clip.id != clip_id]
+        if len(remaining) != len(project.clips):
+            project.clips = remaining
+            project.updated_at = utc_now_iso()
+
+    store.update_project(project_id, mutator)
     return Response(status_code=204)
 
 
@@ -204,17 +242,18 @@ def transcribe_clip(
         def work() -> dict[str, Any]:
             store.update_job(job_id, progress=10)
             proj = _require_project(store, project_id)
-            idx, clip = _find_clip(proj, clip_id)
+            _, clip = _find_clip(proj, clip_id)
             segment_path = _ensure_segment(proj, clip, settings)
 
             store.update_job(job_id, progress=40)
             cues = transcribe_segment(segment_path, model_name=settings.whisper_model)
 
-            latest = _require_project(store, project_id)
-            latest_idx, latest_clip = _find_clip(latest, clip_id)
-            latest.clips[latest_idx] = latest_clip.model_copy(update={"subtitles": cues})
-            latest.updated_at = utc_now_iso()
-            store.save_project(latest)
+            def mutator(latest: Project) -> None:
+                latest_idx, latest_clip = _find_clip(latest, clip_id)
+                latest.clips[latest_idx] = latest_clip.model_copy(update={"subtitles": cues})
+                latest.updated_at = utc_now_iso()
+
+            store.update_project(project_id, mutator)
 
             return {
                 "clipId": clip_id,
@@ -255,13 +294,14 @@ def _render_single_clip(
         prefer_nvenc=settings.nvenc_available,
     )
 
-    latest = _require_project(store, project_id)
-    latest_idx, latest_clip = _find_clip(latest, clip_id)
-    latest.clips[latest_idx] = latest_clip.model_copy(
-        update={"output_filename": output_filename}
-    )
-    latest.updated_at = utc_now_iso()
-    store.save_project(latest)
+    def mutator(latest: Project) -> None:
+        latest_idx, latest_clip = _find_clip(latest, clip_id)
+        latest.clips[latest_idx] = latest_clip.model_copy(
+            update={"output_filename": output_filename}
+        )
+        latest.updated_at = utc_now_iso()
+
+    store.update_project(project_id, mutator)
     return output_filename
 
 
@@ -328,6 +368,6 @@ def export_batch(
         background_tasks,
         "export-batch",
         idempotency_key,
-        _request_hash("export-batch", project_id, sorted(payload.clip_ids)),
+        _request_hash("export-batch", project_id, sorted(clip_ids)),
         worker,
     )

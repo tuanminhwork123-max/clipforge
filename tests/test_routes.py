@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import threading
 from typing import Any
 
 from fastapi import BackgroundTasks
@@ -466,3 +468,185 @@ def test_outputs_endpoint_streams_mp4_and_blocks_traversal(tmp_path: Path) -> No
     dot_traversal = client.get("/api/outputs/../secret.txt")
     assert dot_traversal.status_code in {400, 404}
     assert dot_traversal.json()["error"]["code"] in {"INVALID_FILENAME", "NOT_FOUND"}
+
+    for bad_name in ("C:secret.mp4", "bad%00name.mp4"):
+        bad_res = client.get(f"/api/outputs/{bad_name}")
+        assert bad_res.status_code == 400
+        assert bad_res.json()["error"]["code"] == "INVALID_FILENAME"
+
+
+def test_concurrent_update_project_and_worker_mutations_preserve_both(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AppStore(tmp_path / "data")
+    proj = _make_project()
+    proj.clips.append(
+        Clip(
+            id="clip-2",
+            title="Second Clip",
+            start_sec=100.0,
+            end_sec=160.0,
+            hook_text="Clip 2 Hook",
+        )
+    )
+    store.create_project(proj)
+    settings = _make_settings(tmp_path)
+
+    # 1. Direct AppStore.update_project concurrency test
+    import time
+
+    barrier = threading.Barrier(2)
+
+    def mutate_clip_title(cid: str, new_title: str) -> None:
+        barrier.wait(timeout=2)
+
+        def mutator(p: Project) -> None:
+            time.sleep(0.05)
+            for idx, c in enumerate(p.clips):
+                if c.id == cid:
+                    p.clips[idx] = c.model_copy(update={"title": new_title})
+
+        store.update_project("proj-1", mutator)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(mutate_clip_title, "clip-1", "Updated One")
+        f2 = pool.submit(mutate_clip_title, "clip-2", "Updated Two")
+        f1.result()
+        f2.result()
+
+    after_store = store.get_project("proj-1")
+    assert after_store is not None
+    assert [c.title for c in after_store.clips] == ["Updated One", "Updated Two"]
+
+    # 2. Concurrent transcribe (clip-1) + export (clip-2) workers preserve both updates
+    from fastapi import BackgroundTasks
+
+    (settings.cache_dir / "proj-1_clip-1.mp4").write_bytes(b"seg1")
+    (settings.cache_dir / "proj-1_clip-2.mp4").write_bytes(b"seg2")
+
+    work_barrier = threading.Barrier(2)
+
+    def slow_transcribe(media_path: Path, model_name: str = "medium") -> list[SubtitleCue]:
+        work_barrier.wait(timeout=2)
+        return [SubtitleCue(id="cue-1", start_sec=0.0, end_sec=1.0, text="Hi")]
+
+    def slow_render(
+        input_path: Path,
+        output_path: Path,
+        hook_text: str,
+        cues: list[SubtitleCue],
+        ffmpeg_path: str | None,
+        prefer_nvenc: bool = True,
+    ) -> Path:
+        work_barrier.wait(timeout=2)
+        output_path.write_bytes(b"mp4")
+        return output_path
+
+    monkeypatch.setattr("app.routes.clips.transcribe_segment", slow_transcribe)
+    monkeypatch.setattr("app.routes.clips.render_streamer_short", slow_render)
+
+    queued: list[tuple[Any, tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        BackgroundTasks,
+        "add_task",
+        lambda self, fn, *a, **kw: queued.append((fn, a, kw)),
+    )
+
+    app = create_app(store=store, settings=settings)
+    client = TestClient(app)
+    r1 = client.post("/api/projects/proj-1/clips/clip-1/transcribe")
+    r2 = client.post("/api/projects/proj-1/clips/clip-2/export")
+    assert r1.status_code == 202 and r2.status_code == 202
+    assert len(queued) == 2
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(queued[0][0], *queued[0][1], **queued[0][2])
+        f2 = pool.submit(queued[1][0], *queued[1][1], **queued[1][2])
+        f1.result()
+        f2.result()
+
+    final_proj = store.get_project("proj-1")
+    assert final_proj is not None
+    assert len(final_proj.clips[0].subtitles) == 1
+    assert final_proj.clips[1].output_filename == "proj-1_clip-2.mp4"
+
+
+def test_concurrent_ensure_segment_downloads_only_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.routes.clips import _ensure_segment
+
+    proj = _make_project()
+    clip = proj.clips[0]
+    settings = _make_settings(tmp_path)
+
+    download_count = 0
+    count_lock = threading.Lock()
+    entered = threading.Event()
+
+    def slow_download(
+        url: str, start: float, end: float, out_path: Path, ffmpeg_path: str | None
+    ) -> Path:
+        nonlocal download_count
+        entered.set()
+        threading.Event().wait(0.1)
+        with count_lock:
+            download_count += 1
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(b"atomic-segment")
+        return out_path
+
+    monkeypatch.setattr("app.routes.clips.download_clip_segment", slow_download)
+
+    def worker() -> Path:
+        return _ensure_segment(proj, clip, settings)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(worker)
+        entered.wait(timeout=2)
+        f2 = pool.submit(worker)
+        p1 = f1.result()
+        p2 = f2.result()
+
+    assert download_count == 1
+    assert p1 == p2
+    assert p1.read_bytes() == b"atomic-segment"
+
+
+def test_failed_idempotent_job_releases_key_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AppStore(tmp_path / "data")
+    store.create_project(_make_project())
+    settings = _make_settings(tmp_path)
+    (settings.cache_dir / "proj-1_clip-1.mp4").write_bytes(b"seg")
+    app = create_app(store=store, settings=settings)
+    client = TestClient(app)
+
+    should_fail = True
+
+    def flaky_transcribe(media_path: Path, model_name: str = "medium") -> list[SubtitleCue]:
+        if should_fail:
+            raise AppError(500, "TRANSCRIPTION_ERROR", "Temporary failure")
+        return [SubtitleCue(id="cue-1", start_sec=0.0, end_sec=1.0, text="Recovered")]
+
+    monkeypatch.setattr("app.routes.clips.transcribe_segment", flaky_transcribe)
+
+    first = client.post(
+        "/api/projects/proj-1/clips/clip-1/transcribe",
+        headers={"Idempotency-Key": "idem-retry-1"},
+    )
+    assert first.status_code == 202
+    first_job = client.get(f"/api/jobs/{first.json()['jobId']}").json()
+    assert first_job["status"] == "FAILED"
+
+    should_fail = False
+    retry = client.post(
+        "/api/projects/proj-1/clips/clip-1/transcribe",
+        headers={"Idempotency-Key": "idem-retry-1"},
+    )
+    assert retry.status_code == 202
+    retry_job = client.get(f"/api/jobs/{retry.json()['jobId']}").json()
+    assert retry_job["status"] == "COMPLETED"
+    assert retry_job["result"]["subtitleCount"] == 1
+
