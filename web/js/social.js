@@ -78,15 +78,55 @@ export function createPlatformIcon(platform) {
 
 function isSafeHttpUrl(url) {
   if (typeof url !== "string") return false;
-  return url.startsWith("https://") || url.startsWith("http://");
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
 }
 
 function isLocalOrigin(origin) {
   try {
     const parsed = new URL(origin);
-    return parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost";
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+    );
   } catch {
     return false;
+  }
+}
+
+function getFocusableElements(container) {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll(
+      'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((node) => {
+    const style = window.getComputedStyle(node);
+    return style.display !== "none" && style.visibility !== "hidden";
+  });
+}
+
+function trapDialogFocus(event, dialogEl) {
+  if (event.key !== "Tab" || !dialogEl) return;
+  const focusables = getFocusableElements(dialogEl);
+  if (!focusables.length) {
+    event.preventDefault();
+    return;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (event.shiftKey) {
+    if (document.activeElement === first || !dialogEl.contains(document.activeElement)) {
+      event.preventDefault();
+      last.focus();
+    }
+  } else if (document.activeElement === last || !dialogEl.contains(document.activeElement)) {
+    event.preventDefault();
+    first.focus();
   }
 }
 
@@ -104,6 +144,8 @@ export function initSocialUI({ showToast }) {
     activeClip: null,
     oauthPollTimer: null,
     oauthPopup: null,
+    lastFocusedEl: null,
+    publishSeq: 0,
   };
 
   const el = {
@@ -400,7 +442,21 @@ export function initSocialUI({ showToast }) {
     }
   }
 
+  function restoreFocus(fallbackEl = null) {
+    const target = state.lastFocusedEl;
+    state.lastFocusedEl = null;
+    if (target && typeof target.focus === "function" && target.isConnected) {
+      target.focus();
+      return;
+    }
+    if (fallbackEl && typeof fallbackEl.focus === "function") {
+      fallbackEl.focus();
+    }
+  }
+
   function openAccountsDrawer() {
+    state.lastFocusedEl =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     el.socialAccountsPanel.classList.remove("hidden");
     refreshAccounts();
     el.closeSocialPanelBtn.focus();
@@ -408,11 +464,12 @@ export function initSocialUI({ showToast }) {
 
   function closeAccountsDrawer() {
     el.socialAccountsPanel.classList.add("hidden");
-    el.socialAccountsBtn.focus();
+    restoreFocus(el.socialAccountsBtn);
   }
 
   function closePublishModal() {
     el.publishModal.classList.add("hidden");
+    restoreFocus();
   }
 
   async function openPublishModal(project, clip) {
@@ -423,6 +480,8 @@ export function initSocialUI({ showToast }) {
     }
     state.activeProject = project;
     state.activeClip = clip;
+    state.lastFocusedEl =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     el.publishClipContext.textContent = `${clip.title || "Untitled Clip"} (${clip.outputFilename})`;
     el.publishTitleInput.value = clip.title || "";
@@ -433,9 +492,14 @@ export function initSocialUI({ showToast }) {
     setPublishProgress(false, 0, "");
 
     el.publishModal.classList.remove("hidden");
-    await refreshAccounts();
     renderPublishPlatformOptions();
     el.publishTitleInput.focus();
+
+    await refreshAccounts();
+    if (el.publishModal.classList.contains("hidden")) {
+      return;
+    }
+    renderPublishPlatformOptions();
   }
 
   // Event listeners
@@ -456,11 +520,21 @@ export function initSocialUI({ showToast }) {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    if (!el.publishModal.classList.contains("hidden")) {
-      closePublishModal();
-    } else if (!el.socialAccountsPanel.classList.contains("hidden")) {
-      closeAccountsDrawer();
+    const publishOpen = !el.publishModal.classList.contains("hidden");
+    const accountsOpen = !el.socialAccountsPanel.classList.contains("hidden");
+    if (!publishOpen && !accountsOpen) return;
+
+    if (e.key === "Escape") {
+      if (publishOpen) {
+        closePublishModal();
+      } else if (accountsOpen) {
+        closeAccountsDrawer();
+      }
+      return;
+    }
+
+    if (e.key === "Tab") {
+      trapDialogFocus(e, publishOpen ? el.publishModal : el.socialAccountsPanel);
     }
   });
 
@@ -469,6 +543,9 @@ export function initSocialUI({ showToast }) {
       event.origin !== window.location.origin &&
       !isLocalOrigin(event.origin)
     ) {
+      return;
+    }
+    if (state.oauthPopup && event.source !== state.oauthPopup) {
       return;
     }
     if (event.data?.type === "clipforge:oauth-complete") {
@@ -503,6 +580,10 @@ export function initSocialUI({ showToast }) {
     const description = [caption, hashtags].filter(Boolean).join("\n\n");
     const privacy = el.publishPrivacySelect.value || "PRIVATE";
 
+    const runSeq = ++state.publishSeq;
+    const isModalActive = () =>
+      !el.publishModal.classList.contains("hidden") && state.publishSeq === runSeq;
+
     el.publishSubmitBtn.disabled = true;
     el.publishResultsList.replaceChildren();
     setPublishProgress(true, 15, "Dang tao tac vu Publish...");
@@ -520,6 +601,7 @@ export function initSocialUI({ showToast }) {
       );
 
       const doneJob = await pollJob(jobId, (job) => {
+        if (!isModalActive()) return;
         setPublishProgress(
           true,
           job.progress || 25,
@@ -528,8 +610,10 @@ export function initSocialUI({ showToast }) {
       });
 
       const results = doneJob?.result?.platforms || {};
-      renderPublishResults(results);
-      setPublishProgress(true, 100, "Publish job completed.");
+      if (isModalActive()) {
+        renderPublishResults(results);
+        setPublishProgress(true, 100, "Publish job completed.");
+      }
 
       const outcomes = Object.values(results);
       const okCount = outcomes.filter((o) => o?.status === "SUCCEEDED").length;
@@ -544,7 +628,9 @@ export function initSocialUI({ showToast }) {
       }
     } catch (err) {
       showToast(err.message, true);
-      setPublishProgress(false, 0, "");
+      if (isModalActive()) {
+        setPublishProgress(false, 0, "");
+      }
     } finally {
       el.publishSubmitBtn.disabled = false;
     }

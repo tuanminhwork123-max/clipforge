@@ -319,7 +319,20 @@ def test_studio_html_includes_social_connect_and_publish_ui(tmp_path: Path) -> N
         'id="publishResultsList"',
         'role="dialog"',
         'aria-modal="true"',
+        'id="publishPlatformsLabel"',
+        'role="group"',
+        'aria-labelledby="publishPlatformsLabel"',
     ):
         assert marker in res.text
+
+    repo_root = Path(__file__).resolve().parents[1]
+    app_css = (repo_root / "web" / "css" / "app.css").read_text(encoding="utf-8")
+    assert ".project-picker {\n  display: flex;\n  flex-wrap: wrap;" in app_css
+    assert ".publish-platform-option.is-disabled input" in app_css
+
+    social_js = (repo_root / "web" / "js" / "social.js").read_text(encoding="utf-8")
+    assert "document.activeElement" in social_js
+    assert 'e.key === "Tab"' in social_js
+    assert "event.source" in social_js
 
 
