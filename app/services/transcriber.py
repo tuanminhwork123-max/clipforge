@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 import threading
 from typing import Any
 
 from faster_whisper import WhisperModel
+import numpy as np
 
 from app.schemas import AppError, SubtitleCue, WordTiming
 
-_MODEL_CACHE: dict[str, Any] = {}
+_MODEL_CACHE: dict[str, tuple[Any, str]] = {}
 _MODEL_LOCK = threading.Lock()
 
 _MAX_WORDS_PER_CUE = 6
@@ -16,27 +18,74 @@ _PAUSE_BREAK_SEC = 0.6
 _SENTENCE_ENDINGS = {".", "!", "?"}
 
 
-def _get_whisper_model(model_name: str) -> Any:
+def _get_whisper_model(model_name: str, *, force_cpu: bool = False) -> tuple[Any, str]:
     """Lazily initialize and cache a faster-whisper model (CUDA first, CPU fallback)."""
     with _MODEL_LOCK:
-        cached = _MODEL_CACHE.get(model_name)
-        if cached is not None:
-            return cached
+        if not force_cpu:
+            cached = _MODEL_CACHE.get(model_name)
+            if cached is not None:
+                return cached
+
+        if not force_cpu:
+            try:
+                model = WhisperModel(model_name, device="cuda", compute_type="int8_float16")
+                entry = (model, "cuda")
+                _MODEL_CACHE[model_name] = entry
+                return entry
+            except Exception:
+                pass
 
         try:
-            model = WhisperModel(model_name, device="cuda", compute_type="int8_float16")
-        except Exception:
-            try:
-                model = WhisperModel(model_name, device="cpu", compute_type="int8")
-            except Exception as exc:
-                raise AppError(
-                    500,
-                    "TRANSCRIPTION_ERROR",
-                    f"Failed to load Whisper model '{model_name}': {exc}",
-                ) from exc
+            model = WhisperModel(model_name, device="cpu", compute_type="int8")
+            entry = (model, "cpu")
+            _MODEL_CACHE[model_name] = entry
+            return entry
+        except Exception as exc:
+            raise AppError(
+                500,
+                "TRANSCRIPTION_ERROR",
+                f"Failed to load Whisper model '{model_name}': {exc}",
+            ) from exc
 
-        _MODEL_CACHE[model_name] = model
-        return model
+
+def _decode_audio_with_ffmpeg(path: Path, ffmpeg_path: str) -> np.ndarray:
+    """Decode media audio to 16kHz mono float32 PCM via FFmpeg, bypassing PyAV."""
+    proc = subprocess.run(
+        [
+            ffmpeg_path,
+            "-v",
+            "error",
+            "-i",
+            str(path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "f32le",
+            "pipe:1",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        stderr_msg = (
+            proc.stderr.decode("utf-8", errors="replace").strip()
+            if isinstance(proc.stderr, (bytes, bytearray))
+            else str(proc.stderr or "").strip()
+        )
+        raise AppError(
+            500,
+            "TRANSCRIPTION_ERROR",
+            f"FFmpeg audio decode failed for {path.name}: {stderr_msg[-300:] or 'empty audio'}",
+        )
+    return np.frombuffer(proc.stdout, dtype=np.float32)
+
+
+def _is_cuda_runtime_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("cublas", "cudnn", "cuda", "nvrtc"))
 
 
 def _is_sentence_end(word: str) -> bool:
@@ -65,25 +114,47 @@ def transcribe_segment(
     media_path: Path,
     model_name: str = "medium",
     whisper_model: Any = None,
+    ffmpeg_path: str | None = None,
 ) -> list[SubtitleCue]:
     """Transcribe a media clip locally and group word timings into readable SubtitleCue chunks."""
     path = Path(media_path)
     if not path.is_file():
         raise AppError(404, "MEDIA_NOT_FOUND", f"Media file not found: {path}")
 
-    model = whisper_model if whisper_model is not None else _get_whisper_model(model_name)
+    audio_input: Any = (
+        _decode_audio_with_ffmpeg(path, ffmpeg_path) if ffmpeg_path else str(path)
+    )
+
+    if whisper_model is not None:
+        model, device_used = whisper_model, "injected"
+    else:
+        model, device_used = _get_whisper_model(model_name)
 
     try:
-        segments, _info = model.transcribe(str(path), beam_size=5, word_timestamps=True)
+        segments, _info = model.transcribe(audio_input, beam_size=5, word_timestamps=True)
         segment_list = list(segments)
     except AppError:
         raise
     except Exception as exc:
-        raise AppError(
-            500,
-            "TRANSCRIPTION_ERROR",
-            f"Transcription failed for {path.name}: {exc}",
-        ) from exc
+        if whisper_model is None and device_used == "cuda" and _is_cuda_runtime_error(exc):
+            cpu_model, _ = _get_whisper_model(model_name, force_cpu=True)
+            try:
+                segments, _info = cpu_model.transcribe(
+                    audio_input, beam_size=5, word_timestamps=True
+                )
+                segment_list = list(segments)
+            except Exception as cpu_exc:
+                raise AppError(
+                    500,
+                    "TRANSCRIPTION_ERROR",
+                    f"Transcription failed for {path.name}: {cpu_exc}",
+                ) from cpu_exc
+        else:
+            raise AppError(
+                500,
+                "TRANSCRIPTION_ERROR",
+                f"Transcription failed for {path.name}: {exc}",
+            ) from exc
 
     cues: list[SubtitleCue] = []
     for seg in segment_list:

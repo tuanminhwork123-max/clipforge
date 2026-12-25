@@ -232,8 +232,8 @@ input[type="checkbox"] {
 .input-control:focus,
 .textarea-control:focus {
   border-color: var(--color-primary);
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(236, 72, 153, 0.2);
+  outline: 2px solid transparent;
+  box-shadow: 0 0 0 3px rgba(236, 72, 153, 0.25);
 }
 
 .textarea-control {

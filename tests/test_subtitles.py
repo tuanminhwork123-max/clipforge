@@ -284,3 +284,45 @@ def test_transcribe_segment_caches_cuda_model_and_falls_back_to_cpu(tmp_path, mo
         ("cpu-fallback-model", "cuda", "int8_float16"),
         ("cpu-fallback-model", "cpu", "int8"),
     ]
+
+
+def test_transcribe_segment_decodes_via_ffmpeg_and_falls_back_on_runtime_cuda_error(
+    tmp_path, monkeypatch
+):
+    import numpy as np
+
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"fake-media")
+    monkeypatch.setattr(transcriber, "_MODEL_CACHE", {})
+
+    ffmpeg_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        ffmpeg_cmds.append(cmd)
+        pcm = np.array([0.25, -0.25, 0.5, -0.5], dtype=np.float32).tobytes()
+        return SimpleNamespace(returncode=0, stdout=pcm, stderr=b"")
+
+    monkeypatch.setattr(transcriber.subprocess, "run", fake_run)
+
+    init_calls: list[tuple[str, str]] = []
+    inputs_seen: list[object] = []
+
+    class FakeRuntimeCudaFailModel:
+        def __init__(self, model_name: str, device: str = "auto", compute_type: str = "default"):
+            init_calls.append((model_name, device))
+            self.device = device
+
+        def transcribe(self, audio_input, **kwargs):
+            inputs_seen.append(audio_input)
+            if self.device == "cuda":
+                raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
+            return [SimpleNamespace(start=0.0, end=1.0, text="cpu runtime fallback", words=[])], None
+
+    monkeypatch.setattr(transcriber, "WhisperModel", FakeRuntimeCudaFailModel)
+
+    cues = transcribe_segment(media, model_name="base", ffmpeg_path="bin/ffmpeg.exe")
+    assert cues[0].text == "cpu runtime fallback"
+    assert init_calls == [("base", "cuda"), ("base", "cpu")]
+    assert len(ffmpeg_cmds) == 1
+    assert isinstance(inputs_seen[0], np.ndarray)
+    assert inputs_seen[0].dtype == np.float32

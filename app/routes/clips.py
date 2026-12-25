@@ -246,7 +246,14 @@ def transcribe_clip(
             segment_path = _ensure_segment(proj, clip, settings)
 
             store.update_job(job_id, progress=40)
-            cues = transcribe_segment(segment_path, model_name=settings.whisper_model)
+            extra_kwargs = (
+                {"ffmpeg_path": settings.ffmpeg_path} if settings.ffmpeg_path else {}
+            )
+            cues = transcribe_segment(
+                segment_path,
+                model_name=settings.whisper_model,
+                **extra_kwargs,
+            )
 
             def mutator(latest: Project) -> None:
                 latest_idx, latest_clip = _find_clip(latest, clip_id)

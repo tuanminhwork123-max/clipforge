@@ -254,6 +254,9 @@ def test_root_serves_studio_html(tmp_path: Path) -> None:
         'id="shortsPreview"',
         'id="embedFallbackBanner"',
         'id="subtitleTableBody"',
+        'rel="icon"',
+        'name="description"',
+        'id="heatmapStrip" class="heatmap-strip" role="img"',
         "/static/css/tokens.css",
     ):
         assert marker in res.text

@@ -234,7 +234,9 @@ def test_transcribe_and_export_jobs_success_and_segment_reuse(
         out_path.write_bytes(b"fake-segment-mp4")
         return out_path
 
-    def fake_transcribe(media_path: Path, model_name: str = "medium") -> list[SubtitleCue]:
+    def fake_transcribe(
+        media_path: Path, model_name: str = "medium", ffmpeg_path: str | None = None
+    ) -> list[SubtitleCue]:
         assert media_path.is_file()
         return [
             SubtitleCue(
@@ -526,7 +528,9 @@ def test_concurrent_update_project_and_worker_mutations_preserve_both(
 
     work_barrier = threading.Barrier(2)
 
-    def slow_transcribe(media_path: Path, model_name: str = "medium") -> list[SubtitleCue]:
+    def slow_transcribe(
+        media_path: Path, model_name: str = "medium", ffmpeg_path: str | None = None
+    ) -> list[SubtitleCue]:
         work_barrier.wait(timeout=2)
         return [SubtitleCue(id="cue-1", start_sec=0.0, end_sec=1.0, text="Hi")]
 
@@ -625,7 +629,9 @@ def test_failed_idempotent_job_releases_key_for_retry(
 
     should_fail = True
 
-    def flaky_transcribe(media_path: Path, model_name: str = "medium") -> list[SubtitleCue]:
+    def flaky_transcribe(
+        media_path: Path, model_name: str = "medium", ffmpeg_path: str | None = None
+    ) -> list[SubtitleCue]:
         if should_fail:
             raise AppError(500, "TRANSCRIPTION_ERROR", "Temporary failure")
         return [SubtitleCue(id="cue-1", start_sec=0.0, end_sec=1.0, text="Recovered")]
