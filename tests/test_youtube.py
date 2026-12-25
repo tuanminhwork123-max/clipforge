@@ -9,6 +9,7 @@ import pytest
 from app.schemas import AppError, HeatmapPoint
 from app.services.youtube import (
     VideoMetadata,
+    _default_subtitle_fetcher,
     download_clip_segment,
     extract_youtube_id,
     fetch_video_context,
@@ -20,6 +21,8 @@ from app.services.youtube import (
     ("url", "expected_id"),
     [
         ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),
+        ("https://www.youtube.com/?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),
+        ("https://www.youtube.com/watch/?v=dQw4w9WgXcQ", "dQw4w9WgXcQ"),
         ("http://youtube.com/watch?v=dQw4w9WgXcQ&t=42s", "dQw4w9WgXcQ"),
         ("https://m.youtube.com/watch?feature=share&v=abcDEF_1234", "abcDEF_1234"),
         ("https://youtu.be/dQw4w9WgXcQ?t=42", "dQw4w9WgXcQ"),
@@ -263,3 +266,126 @@ def test_download_clip_segment_validates_range_and_configures_yt_dlp(tmp_path: P
     assert opts["ffmpeg_location"] == str(ffmpeg_bin.parent)
     ranges = list(opts["download_ranges"]({"duration": 600}, None))
     assert ranges == [{"start_time": 12.5, "end_time": 42.5}]
+
+
+def test_default_subtitle_fetcher_rejects_non_http_and_caps_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValueError):
+        _default_subtitle_fetcher("file:///etc/passwd")
+
+    with pytest.raises(ValueError):
+        _default_subtitle_fetcher("https:///missing-host")
+
+    read_sizes: list[int] = []
+
+    class FakeResp:
+        def __enter__(self) -> FakeResp:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def read(self, n: int = -1) -> bytes:
+            read_sizes.append(n)
+            return b"WEBVTT\n\n"
+
+    monkeypatch.setattr("app.services.youtube.urlopen", lambda _req, timeout=15: FakeResp())
+    assert _default_subtitle_fetcher("https://subs.test/sub.vtt") == "WEBVTT\n\n"
+    assert read_sizes == [5 * 1024 * 1024]
+
+
+def test_download_clip_segment_rejects_invalid_url_and_handles_502_failures(tmp_path: Path) -> None:
+    out_file = tmp_path / "clips" / "fail.mp4"
+
+    with pytest.raises(AppError) as bad_url:
+        download_clip_segment(
+            "https://example.com/not-youtube",
+            start_sec=0.0,
+            end_sec=10.0,
+            output_path=out_file,
+            ffmpeg_path=None,
+        )
+    assert bad_url.value.status_code == 400
+    assert bad_url.value.code == "INVALID_YOUTUBE_URL"
+
+    class FailingYDL:
+        def __init__(self, _opts: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> FailingYDL:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def download(self, _urls: list[str]) -> int:
+            raise RuntimeError("yt-dlp network failure")
+
+    with pytest.raises(AppError) as ydl_err:
+        download_clip_segment(
+            "https://youtu.be/dQw4w9WgXcQ",
+            start_sec=0.0,
+            end_sec=10.0,
+            output_path=out_file,
+            ffmpeg_path=None,
+            ydl_factory=FailingYDL,
+        )
+    assert ydl_err.value.status_code == 502
+
+    class NoOutputYDL:
+        def __init__(self, _opts: dict[str, Any]) -> None:
+            pass
+
+        def __enter__(self) -> NoOutputYDL:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def download(self, _urls: list[str]) -> int:
+            return 0
+
+    with pytest.raises(AppError) as missing_err:
+        download_clip_segment(
+            "https://youtu.be/dQw4w9WgXcQ",
+            start_sec=0.0,
+            end_sec=10.0,
+            output_path=out_file,
+            ffmpeg_path=None,
+            ydl_factory=NoOutputYDL,
+        )
+    assert missing_err.value.status_code == 502
+
+
+def test_parse_heatmap_and_json3_handles_non_finite_and_null_fields() -> None:
+    info = {
+        "id": "dQw4w9WgXcQ",
+        "heatmap": [
+            {"start_time": float("nan"), "end_time": 10.0, "value": 0.5},
+            {"start_time": 0.0, "end_time": float("inf"), "value": 0.5},
+            {"start_time": 10.0, "end_time": 20.0, "value": float("nan")},
+            {"start_time": 20.0, "end_time": 30.0, "value": 0.75},
+        ],
+        "subtitles": {
+            "en": [
+                {
+                    "ext": "json3",
+                    "data": json.dumps(
+                        {
+                            "events": [
+                                {
+                                    "tStartMs": None,
+                                    "dDurationMs": None,
+                                    "segs": [{"utf8": "Intro"}],
+                                }
+                            ]
+                        }
+                    ),
+                }
+            ]
+        },
+    }
+    heatmap, transcript = parse_heatmap_and_transcript(info)
+    assert heatmap == [HeatmapPoint(start_sec=20.0, end_sec=30.0, value=0.75)]
+    assert transcript == [{"startSec": 0.0, "endSec": 0.0, "text": "Intro"}]

@@ -60,7 +60,7 @@ def extract_youtube_id(url: str) -> str:
         if parts:
             candidate = parts[0]
     elif host in _YOUTUBE_HOSTS:
-        if parsed.path in {"/watch", ""}:
+        if parsed.path.rstrip("/") in {"/watch", ""}:
             candidate = parse_qs(parsed.query).get("v", [None])[0]
         elif len(parts) >= 2 and parts[0] in _PATH_PREFIXES:
             candidate = parts[1]
@@ -70,10 +70,16 @@ def extract_youtube_id(url: str) -> str:
     return candidate
 
 
+_MAX_SUBTITLE_BYTES = 5 * 1024 * 1024
+
+
 def _default_subtitle_fetcher(url: str) -> str:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Invalid subtitle URL")
     req = Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urlopen(req, timeout=15) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+        return resp.read(_MAX_SUBTITLE_BYTES).decode("utf-8", errors="replace")
 
 
 def _select_subtitle_track(info_dict: dict[str, Any]) -> dict[str, Any] | None:
@@ -129,8 +135,8 @@ def _parse_json3_subtitles(raw: str) -> list[dict[str, Any]]:
         )
         if not text:
             continue
-        t_start_ms = float(event.get("tStartMs", 0))
-        d_dur_ms = max(0.0, float(event.get("dDurationMs", 0)))
+        t_start_ms = float(event.get("tStartMs") or 0)
+        d_dur_ms = max(0.0, float(event.get("dDurationMs") or 0))
         start_sec = max(0.0, round(t_start_ms / 1000.0, 3))
         end_sec = max(start_sec, round((t_start_ms + d_dur_ms) / 1000.0, 3))
         segments.append({"startSec": start_sec, "endSec": end_sec, "text": text})
@@ -183,11 +189,22 @@ def parse_heatmap_and_transcript(
             if not isinstance(item, dict):
                 continue
             try:
-                start_sec = max(0.0, float(item.get("start_time", 0.0)))
-                end_sec = max(start_sec, float(item.get("end_time", start_sec)))
-                value = max(0.0, min(1.0, float(item.get("value", 0.0))))
+                start_raw = float(item.get("start_time") or 0.0)
+                end_raw = float(
+                    item.get("end_time") if item.get("end_time") is not None else start_raw
+                )
+                value_raw = float(item.get("value") or 0.0)
             except (TypeError, ValueError):
                 continue
+            if not (
+                math.isfinite(start_raw)
+                and math.isfinite(end_raw)
+                and math.isfinite(value_raw)
+            ):
+                continue
+            start_sec = max(0.0, start_raw)
+            end_sec = max(start_sec, end_raw)
+            value = max(0.0, min(1.0, value_raw))
             heatmap.append(HeatmapPoint(start_sec=start_sec, end_sec=end_sec, value=value))
 
     transcript: list[dict[str, Any]] = []
@@ -256,6 +273,11 @@ def download_clip_segment(
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Path:
     """Download a frame-accurate YouTube clip segment using yt-dlp download_range_func."""
+    try:
+        extract_youtube_id(url)
+    except ValueError as exc:
+        raise AppError(400, "INVALID_YOUTUBE_URL", str(exc)) from exc
+
     if (
         not math.isfinite(start_sec)
         or not math.isfinite(end_sec)
