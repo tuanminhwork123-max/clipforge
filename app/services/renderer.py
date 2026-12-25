@@ -151,9 +151,16 @@ def render_streamer_short(
                 ffmpeg_path=str(ffmpeg_path),
             )
             try:
-                proc = runner(cmd, capture_output=True, text=True, check=False)
+                proc = runner(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
             except (OSError, subprocess.SubprocessError) as exc:
-                last_error = str(exc)
+                last_error = str(exc)[-500:]
                 continue
 
             if proc.returncode == 0:
@@ -161,6 +168,7 @@ def render_streamer_short(
 
             stderr = getattr(proc, "stderr", "") or ""
             stdout = getattr(proc, "stdout", "") or ""
-            last_error = (stderr or stdout or f"FFmpeg exited with code {proc.returncode}").strip()
+            raw_error = (stderr or stdout or f"FFmpeg exited with code {proc.returncode}").strip()
+            last_error = raw_error[-500:]
 
     raise AppError(500, "RENDER_ERROR", f"FFmpeg render failed: {last_error}")

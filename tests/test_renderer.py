@@ -252,3 +252,39 @@ def test_render_hook_text_utf8_wrapping_ass_and_temp_cleanup(tmp_path):
     # Temporary artifacts must be cleaned up after runner completes
     assert not captured_hook_path[0].exists()
     assert not captured_ass_path[0].exists()
+
+
+def test_render_passes_utf8_encoding_kwargs_and_trims_long_stderr(tmp_path):
+    input_file = tmp_path / "segment.mp4"
+    input_file.write_bytes(b"fake-mp4")
+    output_file = tmp_path / "short.mp4"
+
+    seen_kwargs: list[dict[str, object]] = []
+    long_stderr = "prefix-" + ("a" * 700) + "-TAIL_MARKER"
+
+    def capturing_runner(cmd: list[str], **kwargs) -> CompletedProcess[str]:
+        seen_kwargs.append(kwargs)
+        return CompletedProcess(cmd, returncode=1, stdout="", stderr=long_stderr)
+
+    with pytest.raises(AppError) as exc_info:
+        render_streamer_short(
+            input_path=input_file,
+            output_path=output_file,
+            hook_text="",
+            cues=[],
+            ffmpeg_path="ffmpeg",
+            prefer_nvenc=False,
+            runner=capturing_runner,
+        )
+
+    assert len(seen_kwargs) == 1
+    assert seen_kwargs[0]["capture_output"] is True
+    assert seen_kwargs[0]["text"] is True
+    assert seen_kwargs[0]["encoding"] == "utf-8"
+    assert seen_kwargs[0]["errors"] == "replace"
+    assert seen_kwargs[0]["check"] is False
+
+    msg = exc_info.value.message
+    assert msg.endswith("-TAIL_MARKER")
+    assert "prefix-" not in msg
+    assert len(msg.removeprefix("FFmpeg render failed: ")) <= 500
