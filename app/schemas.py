@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic.alias_generators import to_camel
+
+
+class AppError(Exception):
+    """Domain/HTTP error mapped to the unified APIErrorResponse JSON envelope."""
+
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        details: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.details = details
+
+
+class CamelModel(BaseModel):
+    """Base Pydantic model emitting camelCase JSON while keeping snake_case in Python."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+
+class APIErrorDetail(CamelModel):
+    code: str
+    message: str
+    details: Any = None
+
+
+class APIErrorResponse(CamelModel):
+    error: APIErrorDetail
+
+
+class WordTiming(CamelModel):
+    word: str
+    start_sec: float = Field(ge=0)
+    end_sec: float = Field(ge=0)
+    probability: float | None = None
+
+
+class SubtitleCue(CamelModel):
+    id: str
+    start_sec: float = Field(ge=0)
+    end_sec: float = Field(ge=0)
+    text: str
+    words: list[WordTiming] = Field(default_factory=list)
+
+
+class HeatmapPoint(CamelModel):
+    start_sec: float = Field(ge=0)
+    end_sec: float = Field(ge=0)
+    value: float
+
+
+class Clip(CamelModel):
+    id: str
+    title: str
+    start_sec: float = Field(ge=0)
+    end_sec: float = Field(gt=0)
+    viral_score: int = 0
+    reason: str = ""
+    hook_options: list[str] = Field(default_factory=list)
+    hook_text: str = ""
+    subtitles: list[SubtitleCue] = Field(default_factory=list)
+    output_filename: str | None = None
+
+
+class Project(CamelModel):
+    id: str
+    youtube_url: str
+    video_id: str
+    title: str
+    duration_sec: float = Field(ge=0)
+    heatmap: list[HeatmapPoint] = Field(default_factory=list)
+    clips: list[Clip] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+
+
+class ProjectSummary(CamelModel):
+    id: str
+    youtube_url: str
+    video_id: str
+    title: str
+    duration_sec: float = Field(ge=0)
+    clip_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class PaginationMeta(CamelModel):
+    page: int
+    page_size: int
+    total_items: int
+    total_pages: int
+
+
+class PaginatedProjectsResponse(CamelModel):
+    data: list[ProjectSummary]
+    pagination: PaginationMeta
+
+
+class JobState(CamelModel):
+    id: str
+    type: str
+    status: Literal["IN_PROGRESS", "COMPLETED", "FAILED"] = "IN_PROGRESS"
+    progress: int = Field(default=0, ge=0, le=100)
+    result: dict[str, Any] | None = None
+    error: dict[str, Any] | None = None
+
+
+class AnalyzeProjectRequest(CamelModel):
+    youtube_url: str = Field(min_length=1)
+    gemini_api_key: str | None = None
+    max_clips: int = Field(default=8, ge=1, le=20)
+
+
+class CreateClipRequest(CamelModel):
+    title: str | None = None
+    start_sec: float = Field(ge=0)
+    end_sec: float = Field(gt=0)
+    hook_text: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_range(self) -> CreateClipRequest:
+        if self.end_sec <= self.start_sec:
+            raise ValueError("endSec must be greater than startSec")
+        return self
+
+
+class UpdateClipRequest(CamelModel):
+    title: str | None = None
+    start_sec: float | None = Field(default=None, ge=0)
+    end_sec: float | None = Field(default=None, gt=0)
+    hook_text: str | None = None
+    subtitles: list[SubtitleCue] | None = None
+
+    @model_validator(mode="after")
+    def _validate_range(self) -> UpdateClipRequest:
+        if (
+            self.start_sec is not None
+            and self.end_sec is not None
+            and self.end_sec <= self.start_sec
+        ):
+            raise ValueError("endSec must be greater than startSec")
+        return self
+
+
+class BatchExportRequest(CamelModel):
+    clip_ids: list[str] = Field(min_length=1)

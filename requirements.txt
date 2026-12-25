@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+pydantic>=2.7
+yt-dlp
+google-genai
+faster-whisper
+python-dotenv
+pytest
+httpx
