@@ -7,3 +7,5 @@ faster-whisper
 python-dotenv
 pytest
 httpx
+google-api-python-client
+google-auth-oauthlib

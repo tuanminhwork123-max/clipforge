@@ -14,6 +14,8 @@ from app.services.publishers.base import (
     PublishPayload,
     SocialPublisher,
 )
+from app.services.publishers.tiktok import TikTokPublisher
+from app.services.publishers.youtube import YouTubePublisher
 
 
 class _UnconfiguredPublisher:
@@ -51,13 +53,25 @@ class _UnconfiguredPublisher:
 
 def get_publishers(settings: Settings) -> dict[SocialPlatform, SocialPublisher]:
     """Build the SocialPublisher registry for all supported social platforms."""
-    _ = settings
-    return {platform: _UnconfiguredPublisher(platform) for platform in SOCIAL_PLATFORMS}
+    return {
+        "youtube": YouTubePublisher(
+            client_id=settings.youtube_client_id,
+            client_secret=settings.youtube_client_secret,
+        ),
+        "tiktok": TikTokPublisher(
+            client_key=settings.tiktok_client_key,
+            client_secret=settings.tiktok_client_secret,
+        ),
+        "facebook": _UnconfiguredPublisher("facebook"),
+        "instagram": _UnconfiguredPublisher("instagram"),
+    }
 
 
 __all__ = [
     "PublishPayload",
     "SOCIAL_PLATFORMS",
     "SocialPublisher",
+    "TikTokPublisher",
+    "YouTubePublisher",
     "get_publishers",
 ]
