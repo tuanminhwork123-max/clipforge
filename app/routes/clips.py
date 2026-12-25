@@ -77,12 +77,18 @@ def _ensure_segment(project: Project, clip: Clip, settings: Settings) -> Path:
             f"{segment_path.stem}.{uuid.uuid4().hex[:8]}.part.mp4"
         )
         try:
+            cookie_kwargs: dict[str, str] = {}
+            if getattr(settings, "ytdlp_cookies_file", ""):
+                cookie_kwargs["cookies_file"] = settings.ytdlp_cookies_file
+            if getattr(settings, "ytdlp_cookies_from_browser", ""):
+                cookie_kwargs["cookies_from_browser"] = settings.ytdlp_cookies_from_browser
             download_clip_segment(
                 project.youtube_url,
                 clip.start_sec,
                 clip.end_sec,
                 tmp_path,
                 settings.ffmpeg_path,
+                **cookie_kwargs,
             )
             os.replace(tmp_path, segment_path)
         finally:

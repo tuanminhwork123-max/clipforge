@@ -391,3 +391,70 @@ def test_parse_heatmap_and_json3_handles_non_finite_and_null_fields() -> None:
     heatmap, transcript = parse_heatmap_and_transcript(info)
     assert heatmap == [HeatmapPoint(start_sec=20.0, end_sec=30.0, value=0.75)]
     assert transcript == [{"startSec": 0.0, "endSec": 0.0, "text": "Intro"}]
+
+
+def test_ytdlp_cookie_options_file_browser_and_missing_file(tmp_path: Path) -> None:
+    captured: list[dict[str, Any]] = []
+    cookies_file = tmp_path / "youtube_cookies.txt"
+    cookies_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    out_file = tmp_path / "seg.mp4"
+
+    class CaptureYDL:
+        def __init__(self, opts: dict[str, Any]) -> None:
+            captured.append(opts)
+
+        def __enter__(self) -> CaptureYDL:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def extract_info(self, _url: str, download: bool = False) -> dict[str, Any]:
+            assert download is False
+            return {"id": "dQw4w9WgXcQ", "title": "Test", "duration": 60}
+
+        def download(self, _urls: list[str]) -> int:
+            out_file.write_bytes(b"mp4")
+            return 0
+
+    fetch_video_context(
+        "https://youtu.be/dQw4w9WgXcQ",
+        ydl_factory=CaptureYDL,
+        cookies_file=str(cookies_file),
+    )
+    assert captured[-1]["cookiefile"] == str(cookies_file)
+    assert "cookiesfrombrowser" not in captured[-1]
+
+    download_clip_segment(
+        "https://youtu.be/dQw4w9WgXcQ",
+        start_sec=0.0,
+        end_sec=10.0,
+        output_path=out_file,
+        ffmpeg_path=None,
+        ydl_factory=CaptureYDL,
+        cookies_file=str(cookies_file),
+    )
+    assert captured[-1]["cookiefile"] == str(cookies_file)
+
+    with pytest.raises(AppError) as missing_err:
+        fetch_video_context(
+            "https://youtu.be/dQw4w9WgXcQ",
+            ydl_factory=CaptureYDL,
+            cookies_file=str(tmp_path / "missing_cookies.txt"),
+        )
+    assert missing_err.value.status_code == 400
+    assert missing_err.value.code == "CONFIG_ERROR"
+
+    fetch_video_context(
+        "https://youtu.be/dQw4w9WgXcQ",
+        ydl_factory=CaptureYDL,
+        cookies_from_browser="firefox",
+    )
+    assert captured[-1]["cookiesfrombrowser"] == ("firefox",)
+
+    fetch_video_context(
+        "https://youtu.be/dQw4w9WgXcQ",
+        ydl_factory=CaptureYDL,
+        cookies_from_browser="edge:Profile 1",
+    )
+    assert captured[-1]["cookiesfrombrowser"] == ("edge", "Profile 1")

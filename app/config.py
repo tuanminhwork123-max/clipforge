@@ -65,6 +65,8 @@ class Settings:
     meta_app_id: str = ""
     meta_app_secret: str = ""
     oauth_base_url: str = "http://127.0.0.1:8000"
+    ytdlp_cookies_file: str = ""
+    ytdlp_cookies_from_browser: str = ""
 
     @property
     def projects_dir(self) -> Path:
@@ -130,4 +132,6 @@ def get_settings() -> Settings:
         meta_app_secret=os.getenv("META_APP_SECRET", ""),
         oauth_base_url=os.getenv("OAUTH_BASE_URL", "http://127.0.0.1:8000")
         or "http://127.0.0.1:8000",
+        ytdlp_cookies_file=os.getenv("YTDLP_COOKIES_FILE", "").strip(),
+        ytdlp_cookies_from_browser=os.getenv("YTDLP_COOKIES_FROM_BROWSER", "").strip(),
     )

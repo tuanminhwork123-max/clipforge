@@ -28,7 +28,12 @@ def analyze_project(
     settings: Settings = Depends(get_settings_dep),
 ) -> Project:
     """Fetch YouTube metadata/transcript, detect highlights, and persist a new Project."""
-    meta = fetch_video_context(payload.youtube_url)
+    cookie_kwargs: dict[str, str] = {}
+    if getattr(settings, "ytdlp_cookies_file", ""):
+        cookie_kwargs["cookies_file"] = settings.ytdlp_cookies_file
+    if getattr(settings, "ytdlp_cookies_from_browser", ""):
+        cookie_kwargs["cookies_from_browser"] = settings.ytdlp_cookies_from_browser
+    meta = fetch_video_context(payload.youtube_url, **cookie_kwargs)
     api_key = (payload.gemini_api_key or "").strip() or settings.gemini_api_key
     suggestions = find_streamer_highlights(
         meta,

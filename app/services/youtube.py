@@ -223,14 +223,45 @@ def parse_heatmap_and_transcript(
     return heatmap, transcript
 
 
-def fetch_video_context(url: str, ydl_factory: Callable[[dict[str, Any]], Any] | None = None) -> VideoMetadata:
+def _apply_cookie_opts(
+    ydl_opts: dict[str, Any],
+    cookies_file: str = "",
+    cookies_from_browser: str = "",
+) -> None:
+    """Attach yt-dlp cookiefile or cookiesfrombrowser options when configured."""
+    file_val = cookies_file.strip()
+    if file_val:
+        cookie_path = Path(file_val).expanduser()
+        if not cookie_path.is_file():
+            raise AppError(
+                400,
+                "CONFIG_ERROR",
+                f"YTDLP_COOKIES_FILE not found: {cookie_path}",
+            )
+        ydl_opts["cookiefile"] = str(cookie_path)
+        return
+
+    browser_val = cookies_from_browser.strip()
+    if browser_val:
+        parts = tuple(p for p in (seg.strip() for seg in browser_val.split(":")) if p)
+        if parts:
+            ydl_opts["cookiesfrombrowser"] = parts
+
+
+def fetch_video_context(
+    url: str,
+    ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+    *,
+    cookies_file: str = "",
+    cookies_from_browser: str = "",
+) -> VideoMetadata:
     """Fetch video metadata, Most Replayed heatmap, and subtitles via yt-dlp without downloading."""
     try:
         video_id = extract_youtube_id(url)
     except ValueError as exc:
         raise AppError(400, "INVALID_YOUTUBE_URL", str(exc)) from exc
 
-    ydl_opts = {
+    ydl_opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
@@ -238,6 +269,11 @@ def fetch_video_context(url: str, ydl_factory: Callable[[dict[str, Any]], Any] |
         "writeautomaticsub": True,
         "skip_download": True,
     }
+    _apply_cookie_opts(
+        ydl_opts,
+        cookies_file=cookies_file,
+        cookies_from_browser=cookies_from_browser,
+    )
     factory = ydl_factory or yt_dlp.YoutubeDL
 
     try:
@@ -272,6 +308,9 @@ def download_clip_segment(
     output_path: Path,
     ffmpeg_path: str | None,
     ydl_factory: Callable[[dict[str, Any]], Any] | None = None,
+    *,
+    cookies_file: str = "",
+    cookies_from_browser: str = "",
 ) -> Path:
     """Download a frame-accurate YouTube clip segment using yt-dlp download_range_func."""
     try:
@@ -305,6 +344,11 @@ def download_clip_segment(
     }
     if ffmpeg_path:
         ydl_opts["ffmpeg_location"] = str(Path(ffmpeg_path).parent)
+    _apply_cookie_opts(
+        ydl_opts,
+        cookies_file=cookies_file,
+        cookies_from_browser=cookies_from_browser,
+    )
 
     factory = ydl_factory or yt_dlp.YoutubeDL
     try:
