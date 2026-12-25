@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import Settings, get_settings
@@ -97,6 +99,14 @@ def create_app(
     application.include_router(projects_router)
     application.include_router(clips_router)
     application.include_router(jobs_router)
+
+    web_dir = Path(__file__).resolve().parent.parent / "web"
+    if web_dir.is_dir():
+        application.mount("/static", StaticFiles(directory=str(web_dir)), name="static")
+
+        @application.get("/", include_in_schema=False)
+        def serve_studio() -> FileResponse:
+            return FileResponse(web_dir / "index.html")
 
     return application
 

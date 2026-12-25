@@ -239,3 +239,62 @@ def test_resolve_binary_prefers_local_bin_and_camel_aliases(
     with pytest.raises(ValueError):
         CreateClipRequest(start_sec=30.0, end_sec=10.0)
 
+
+def test_root_serves_studio_html(tmp_path: Path) -> None:
+    store = AppStore(tmp_path / "data")
+    app = create_app(store=store, settings=_make_settings(tmp_path))
+    client = TestClient(app)
+
+    res = client.get("/")
+    assert res.status_code == 200
+    assert "text/html" in res.headers["content-type"]
+    assert "ClipForge" in res.text
+    for marker in (
+        'id="analyzeForm"',
+        'id="shortsPreview"',
+        'id="embedFallbackBanner"',
+        'id="subtitleTableBody"',
+        "/static/css/tokens.css",
+    ):
+        assert marker in res.text
+
+
+def test_static_assets_and_design_system_compliance(tmp_path: Path) -> None:
+    import re
+
+    store = AppStore(tmp_path / "data")
+    app = create_app(store=store, settings=_make_settings(tmp_path))
+    client = TestClient(app)
+
+    assets = [
+        "/static/css/tokens.css",
+        "/static/css/app.css",
+        "/static/js/api.js",
+        "/static/js/player.js",
+        "/static/js/editor.js",
+        "/static/js/app.js",
+    ]
+    for asset_path in assets:
+        res = client.get(asset_path)
+        assert res.status_code == 200, f"Missing static asset: {asset_path}"
+
+    repo_root = Path(__file__).resolve().parents[1]
+    master_tokens = (repo_root / "design-system" / "clipforge" / "tokens.css").read_text(encoding="utf-8")
+    web_tokens = (repo_root / "web" / "css" / "tokens.css").read_text(encoding="utf-8")
+    assert web_tokens == master_tokens
+
+    app_css = (repo_root / "web" / "css" / "app.css").read_text(encoding="utf-8")
+    assert "prefers-reduced-motion" in app_css
+    assert "cursor: pointer" in app_css
+    assert "--color-ring" in app_css
+
+    player_js = (repo_root / "web" / "js" / "player.js").read_text(encoding="utf-8")
+    assert "101" in player_js
+    assert "150" in player_js
+
+    emoji_pattern = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+    for ui_file in [repo_root / "web" / "index.html", *(repo_root / "web" / "js").glob("*.js")]:
+        content = ui_file.read_text(encoding="utf-8")
+        assert not emoji_pattern.search(content), f"Emoji detected in {ui_file.name}"
+
+

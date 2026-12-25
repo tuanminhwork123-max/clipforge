@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClipForge — Streamer Shorts Studio</title>
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M2 12h3l2-6 4 12 4-14 3 10 2-2h2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>ClipForge</span>
+      </div>
+
+      <div class="health-strip" aria-label="Trang thai he thong">
+        <span class="status-pill" id="pillFfmpeg"><span class="status-dot"></span>FFmpeg</span>
+        <span class="status-pill" id="pillNvenc"><span class="status-dot"></span>NVENC</span>
+        <span class="status-pill" id="pillCuda"><span class="status-dot"></span>CUDA Whisper</span>
+        <span class="status-pill" id="pillGemini"><span class="status-dot"></span>Gemini</span>
+      </div>
+
+      <div class="project-picker">
+        <label class="sr-only" for="projectSelect">Chon project da luu</label>
+        <select id="projectSelect" class="project-select">
+          <option value="">-- Project da luu --</option>
+        </select>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-shell">
+    <section class="hero-card" aria-labelledby="heroHeading">
+      <div class="hero-header">
+        <h1 id="heroHeading" class="hero-title">Streamer VOD to 9:16 Shorts in Minutes</h1>
+        <p class="hero-subtitle">Dan link YouTube de quet Most Replayed + Gemini highlight, chinh start-end truc tiep, sua sub GPU local va xuat MP4 1080x1920.</p>
+      </div>
+
+      <form id="analyzeForm" class="analyze-form">
+        <div class="field-group">
+          <label class="field-label" for="youtubeUrlInput">YouTube Streamer URL</label>
+          <input
+            id="youtubeUrlInput"
+            name="youtubeUrl"
+            type="url"
+            class="input-control"
+            placeholder="https://www.youtube.com/watch?v=..."
+            required
+          />
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="geminiKeyInput">Gemini API Key (tuy chon, luu local)</label>
+          <input
+            id="geminiKeyInput"
+            name="geminiApiKey"
+            type="password"
+            class="input-control"
+            placeholder="AIza..."
+            autocomplete="off"
+          />
+        </div>
+
+        <button id="analyzeSubmitBtn" type="submit" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 3l1.9 5.8L20 10.7l-5.1 3.7L16.8 20 12 16.5 7.2 20l1.9-5.6L4 10.7l6.1-1.9L12 3z" stroke-linejoin="round" />
+          </svg>
+          <span>Analyze Stream</span>
+        </button>
+      </form>
+    </section>
+
+    <section class="studio-grid" aria-label="ClipForge Studio Workspace">
+      <!-- Left Rail: Clips & Batch Export -->
+      <aside class="panel" aria-labelledby="clipsHeading">
+        <div class="panel-head">
+          <h2 id="clipsHeading" class="panel-title">Candidate Clips</h2>
+          <button id="addManualClipBtn" type="button" class="btn btn-secondary btn-sm" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+            </svg>
+            <span>Add Clip</span>
+          </button>
+        </div>
+
+        <ul id="clipList" class="clip-list">
+          <li class="empty-note">Chua co clip. Hay dan link YouTube phia tren hoac chon project da luu.</li>
+        </ul>
+
+        <button id="batchExportBtn" type="button" class="btn btn-accent" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Export Selected Batch</span>
+        </button>
+
+        <div id="batchProgressWrap" class="progress-box hidden">
+          <span id="batchProgressLabel" class="clip-meta">Batch exporting...</span>
+          <div class="progress-track"><div id="batchProgressBar" class="progress-fill"></div></div>
+        </div>
+        <div id="batchOutputLinks" class="output-links"></div>
+      </aside>
+
+      <!-- Center Stage: 9:16 Live Preview & Timeline Trim -->
+      <section class="panel" aria-labelledby="previewHeading">
+        <div class="panel-head">
+          <h2 id="previewHeading" class="panel-title">9:16 Live Preview</h2>
+          <span id="activeClipDuration" class="clip-meta">0.0s</span>
+        </div>
+
+        <div class="preview-stage">
+          <div id="shortsPreview" class="shorts-frame">
+            <div class="hook-slot">
+              <p id="liveHookOverlay" class="live-hook-overlay">Chon hoac nhap Hook text de xem truoc</p>
+            </div>
+
+            <div class="player-slot">
+              <div id="ytPlayerMount" class="yt-mount"></div>
+              <div id="embedFallbackBanner" class="embed-fallback-banner hidden" role="alert">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="M12 8v4M12 16h.01" stroke-linecap="round" />
+                </svg>
+                <p>Video nay chan phat nhung (ma 101/150). Ban van co the chinh start-end thu cong va tai/render binh thuong.</p>
+                <a id="embedOpenYoutubeLink" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
+                  Open on YouTube
+                </a>
+              </div>
+            </div>
+
+            <div class="sub-slot">
+              <p id="liveSubPreview" class="live-sub-preview">PHU DE DONG SE HIEN THI O DAY</p>
+            </div>
+          </div>
+
+          <div class="heatmap-box">
+            <div class="panel-head">
+              <span class="field-label">Most Replayed Heatmap</span>
+              <span id="heatmapLegend" class="clip-meta">No heatmap</span>
+            </div>
+            <div id="heatmapStrip" class="heatmap-strip" aria-label="Bieu do Most Replayed"></div>
+          </div>
+
+          <div class="trim-grid">
+            <div class="field-group">
+              <label class="field-label" for="startSecInput">Start (giay)</label>
+              <input id="startSecInput" type="number" step="0.5" min="0" class="input-control" value="0" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="endSecInput">End (giay)</label>
+              <input id="endSecInput" type="number" step="0.5" min="1" class="input-control" value="60" />
+            </div>
+          </div>
+
+          <div class="nudge-row" aria-label="Dieu chinh thoi gian nhanh">
+            <button type="button" class="btn btn-ghost btn-sm" data-nudge-target="start" data-delta="-5">Start -5s</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-nudge-target="start" data-delta="-1">Start -1s</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-nudge-target="start" data-delta="1">Start +1s</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-nudge-target="start" data-delta="5">Start +5s</button>
+            <button id="setStartPlayheadBtn" type="button" class="btn btn-secondary btn-sm">Set Start</button>
+          </div>
+
+          <div class="nudge-row">
+            <button type="button" class="btn btn-ghost btn-sm" data-nudge-target="end" data-delta="-5">End -5s</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-nudge-target="end" data-delta="-1">End -1s</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-nudge-target="end" data-delta="1">End +1s</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-nudge-target="end" data-delta="5">End +5s</button>
+            <button id="setEndPlayheadBtn" type="button" class="btn btn-secondary btn-sm">Set End</button>
+            <button id="loopClipBtn" type="button" class="btn btn-accent btn-sm">Loop Clip</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Inspector: Hook, Whisper Subtitles & Export -->
+      <aside class="panel" aria-labelledby="inspectorHeading">
+        <div class="panel-head">
+          <h2 id="inspectorHeading" class="panel-title">Hook &amp; Subtitles</h2>
+          <button id="saveClipBtn" type="button" class="btn btn-secondary btn-sm" disabled>Save Clip</button>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="clipTitleInput">Clip Title</label>
+          <input id="clipTitleInput" type="text" class="input-control" placeholder="Ten clip..." />
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">AI Hook Suggestions</span>
+          <div id="hookSuggestions" class="hook-chips">
+            <span class="empty-note">Chon mot clip de xem goi y hook.</span>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="hookTextInput">Hook Text (ngoai khung 16:9)</label>
+          <textarea id="hookTextInput" class="textarea-control" placeholder="Nhap hook ngan gon, gay to mo..."></textarea>
+        </div>
+
+        <button id="prepareSubtitlesBtn" type="button" class="btn btn-secondary" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8" stroke-linecap="round" />
+          </svg>
+          <span>Prepare Subtitles (Local GPU)</span>
+        </button>
+
+        <div id="transcribeProgressWrap" class="progress-box hidden">
+          <span id="transcribeProgressLabel" class="clip-meta">Running faster-whisper...</span>
+          <div class="progress-track"><div id="transcribeProgressBar" class="progress-fill"></div></div>
+        </div>
+
+        <div class="subtitle-table-wrap">
+          <table class="subtitle-table" aria-label="Bang chinh sua phu de">
+            <thead>
+              <tr>
+                <th>Start</th>
+                <th>End</th>
+                <th>Text</th>
+              </tr>
+            </thead>
+            <tbody id="subtitleTableBody">
+              <tr><td colspan="3" class="empty-note">Chua co phu de. Bam Prepare Subtitles.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <button id="exportClipBtn" type="button" class="btn btn-primary" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Export Clip (1080x1920)</span>
+        </button>
+
+        <div id="exportProgressWrap" class="progress-box hidden">
+          <span id="exportProgressLabel" class="clip-meta">Rendering MP4...</span>
+          <div class="progress-track"><div id="exportProgressBar" class="progress-fill"></div></div>
+        </div>
+        <div id="singleOutputLinks" class="output-links"></div>
+      </aside>
+    </section>
+  </main>
+
+  <div id="toastRegion" class="toast-region hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
