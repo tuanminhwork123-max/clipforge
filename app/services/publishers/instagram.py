@@ -4,7 +4,7 @@ import time
 from typing import Any, Callable
 
 from app.schemas import AccountCapabilities, PublishOutcome, SocialPlatform
-from app.services.publishers.base import PublishPayload
+from app.services.publishers.base import PublishPayload, redact_secrets
 from app.services.publishers.facebook import (
     META_GRAPH_BASE,
     _format_caption,
@@ -14,7 +14,6 @@ from app.services.publishers.facebook import (
     _meta_request,
     _meta_rupload_binary,
     _read_video_bytes,
-    _redact_secrets,
 )
 
 INSTAGRAM_SCOPES = "instagram_basic,instagram_content_publish,pages_show_list"
@@ -144,7 +143,7 @@ class InstagramReelsPublisher:
             if status_code in ("ERROR", "EXPIRED"):
                 detail = status_resp.get("status") or status_code
                 raise RuntimeError(
-                    _redact_secrets(
+                    redact_secrets(
                         f"Instagram Reels container failed ({status_code}): {detail}",
                         *secrets,
                     )

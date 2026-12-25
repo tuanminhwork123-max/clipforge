@@ -334,5 +334,50 @@ def test_studio_html_includes_social_connect_and_publish_ui(tmp_path: Path) -> N
     assert "document.activeElement" in social_js
     assert 'e.key === "Tab"' in social_js
     assert "event.source" in social_js
+    assert "if (!state.oauthPopup || event.source !== state.oauthPopup)" in social_js
+
+    player_js = (repo_root / "web" / "js" / "player.js").read_text(encoding="utf-8")
+    assert "this.currentStartSec" in player_js
+    assert "tag.onerror" in player_js
+
+    app_js = (repo_root / "web" / "js" / "app.js").read_text(encoding="utf-8")
+    assert 'querySelector("span")' in app_js
+    assert "if (!saved) return;" in app_js
+    assert "targetProjectId" in app_js
+
+
+def test_host_and_cross_origin_mutation_guards(tmp_path: Path) -> None:
+    store = AppStore(tmp_path / "data")
+    app = create_app(store=store, settings=_make_settings(tmp_path))
+    client = TestClient(app)
+
+    bad_host = client.get("/api/health", headers={"Host": "rebind.evil.com:8000"})
+    assert bad_host.status_code == 403
+    assert bad_host.json()["error"]["code"] == "FORBIDDEN_HOST"
+
+    bad_origin = client.post(
+        "/api/social/youtube/connect",
+        headers={"Host": "127.0.0.1:8000", "Origin": "https://evil.example"},
+    )
+    assert bad_origin.status_code == 403
+    assert bad_origin.json()["error"]["code"] == "FORBIDDEN_ORIGIN"
+
+    cross_site = client.delete(
+        "/api/social/youtube/disconnect",
+        headers={"Host": "127.0.0.1:8000", "Sec-Fetch-Site": "cross-site"},
+    )
+    assert cross_site.status_code == 403
+    assert cross_site.json()["error"]["code"] == "FORBIDDEN_ORIGIN"
+
+    ok_local = client.delete(
+        "/api/social/youtube/disconnect",
+        headers={
+            "Host": "127.0.0.1:8000",
+            "Origin": "http://127.0.0.1:8000",
+            "Sec-Fetch-Site": "same-origin",
+        },
+    )
+    assert ok_local.status_code == 204
+
 
 

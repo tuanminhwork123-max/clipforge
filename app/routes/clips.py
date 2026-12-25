@@ -193,10 +193,12 @@ def update_clip(
             for field in ("title", "start_sec", "end_sec", "hook_text", "subtitles")
             if (value := getattr(payload, field)) is not None
         }
+        range_changed = (new_start, new_end) != (clip.start_sec, clip.end_sec)
+        if range_changed or "hook_text" in updates or "subtitles" in updates:
+            updates["output_filename"] = None
         updated_clip = clip.model_copy(update=updates)
         project.clips[idx] = updated_clip
         project.updated_at = utc_now_iso()
-        range_changed = (new_start, new_end) != (clip.start_sec, clip.end_sec)
         return updated_clip, range_changed
 
     _, (updated_clip, range_changed) = store.update_project(project_id, mutator)
@@ -292,14 +294,23 @@ def _render_single_clip(
 
     output_filename = f"{proj.id}_{clip.id}.mp4"
     output_path = settings.outputs_dir / output_filename
-    render_streamer_short(
-        input_path=segment_path,
-        output_path=output_path,
-        hook_text=clip.hook_text,
-        cues=clip.subtitles,
-        ffmpeg_path=settings.ffmpeg_path,
-        prefer_nvenc=settings.nvenc_available,
-    )
+    tmp_output_path = settings.outputs_dir / f"{proj.id}_{clip.id}.part.mp4"
+    with _segment_lock(f"out:{output_path.resolve()}"):
+        try:
+            render_streamer_short(
+                input_path=segment_path,
+                output_path=tmp_output_path,
+                hook_text=clip.hook_text,
+                cues=clip.subtitles,
+                ffmpeg_path=settings.ffmpeg_path,
+                prefer_nvenc=settings.nvenc_available,
+            )
+            settings.outputs_dir.mkdir(parents=True, exist_ok=True)
+            tmp_output_path.replace(output_path)
+        except Exception:
+            if tmp_output_path.exists():
+                tmp_output_path.unlink(missing_ok=True)
+            raise
 
     def mutator(latest: Project) -> None:
         latest_idx, latest_clip = _find_clip(latest, clip_id)

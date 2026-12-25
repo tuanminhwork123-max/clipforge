@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import urlencode
 
@@ -10,7 +9,7 @@ from googleapiclient.http import MediaFileUpload
 import httpx
 
 from app.schemas import AccountCapabilities, AppError, PrivacyMode, PublishOutcome, SocialPlatform
-from app.services.publishers.base import PublishPayload
+from app.services.publishers.base import PublishPayload, compute_expires_at, redact_secrets
 
 YOUTUBE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 YOUTUBE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -29,16 +28,16 @@ _PRIVACY_MAP: dict[PrivacyMode, str] = {
 
 def _default_request_fn(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
     timeout = kwargs.pop("timeout", 30.0)
-    resp = httpx.request(method, url, timeout=timeout, **kwargs)
+    safe_url = url.split("?", 1)[0]
+    try:
+        resp = httpx.request(method, url, timeout=timeout, **kwargs)
+    except httpx.HTTPError as exc:
+        raise RuntimeError(
+            f"YouTube API network error at {safe_url}: {type(exc).__name__}"
+        ) from exc
     if resp.status_code >= 400:
-        raise RuntimeError(f"YouTube API HTTP {resp.status_code} at {url}")
+        raise RuntimeError(f"YouTube API HTTP {resp.status_code} at {safe_url}")
     return resp.json() if resp.content else {}
-
-
-def _compute_expires_at(expires_in: Any) -> str | None:
-    if isinstance(expires_in, (int, float)) and expires_in > 0:
-        return (datetime.now(timezone.utc) + timedelta(seconds=int(expires_in))).isoformat()
-    return None
 
 
 class YouTubePublisher:
@@ -90,21 +89,28 @@ class YouTubePublisher:
 
     def exchange_code(self, code: str, redirect_uri: str) -> dict[str, Any]:
         self._require_configured()
-        token_resp = self._request(
-            "POST",
-            YOUTUBE_TOKEN_URL,
-            data={
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "code": code,
-                "grant_type": "authorization_code",
-                "redirect_uri": redirect_uri,
-            },
-        )
+        try:
+            token_resp = self._request(
+                "POST",
+                YOUTUBE_TOKEN_URL,
+                data={
+                    "client_id": self.client_id,
+                    "client_secret": self.client_secret,
+                    "code": code,
+                    "grant_type": "authorization_code",
+                    "redirect_uri": redirect_uri,
+                },
+            )
+        except AppError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(redact_secrets(str(exc), self.client_secret)) from exc
         access_token = token_resp.get("access_token")
         if token_resp.get("error") or not access_token:
             err = token_resp.get("error_description") or token_resp.get("error") or "Missing access_token"
-            raise RuntimeError(f"YouTube token exchange failed: {err}")
+            raise RuntimeError(
+                redact_secrets(f"YouTube token exchange failed: {err}", self.client_secret)
+            )
 
         account_name: str | None = None
         try:
@@ -125,7 +131,7 @@ class YouTubePublisher:
         return {
             "access_token": access_token,
             "refresh_token": token_resp.get("refresh_token"),
-            "expires_at": _compute_expires_at(token_resp.get("expires_in")),
+            "expires_at": compute_expires_at(token_resp.get("expires_in")),
             "account_name": account_name,
         }
 

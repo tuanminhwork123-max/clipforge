@@ -656,3 +656,30 @@ def test_failed_idempotent_job_releases_key_for_retry(
     assert retry_job["status"] == "COMPLETED"
     assert retry_job["result"]["subtitleCount"] == 1
 
+
+def test_patch_clip_clears_stale_output_filename(tmp_path: Path) -> None:
+    store = AppStore(tmp_path / "data")
+    proj = _make_project()
+    proj.clips[0] = proj.clips[0].model_copy(update={"output_filename": "proj-1_clip-1.mp4"})
+    store.create_project(proj)
+    settings = _make_settings(tmp_path)
+    app = create_app(store=store, settings=settings)
+    client = TestClient(app)
+
+    # Title-only edit keeps outputFilename
+    title_only = client.patch(
+        "/api/projects/proj-1/clips/clip-1",
+        json={"title": "Renamed only"},
+    )
+    assert title_only.status_code == 200
+    assert title_only.json()["outputFilename"] == "proj-1_clip-1.mp4"
+
+    # Editing hookText invalidates exported outputFilename
+    hook_edit = client.patch(
+        "/api/projects/proj-1/clips/clip-1",
+        json={"hookText": "Updated hook"},
+    )
+    assert hook_edit.status_code == 200
+    assert hook_edit.json()["outputFilename"] is None
+
+

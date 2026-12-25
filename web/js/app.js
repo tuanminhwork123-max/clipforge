@@ -298,7 +298,8 @@ el.analyzeForm.addEventListener("submit", async (e) => {
   }
 
   el.analyzeSubmitBtn.disabled = true;
-  el.analyzeSubmitBtn.textContent = "Analyzing...";
+  const analyzeLabelEl = el.analyzeSubmitBtn.querySelector("span") || el.analyzeSubmitBtn;
+  analyzeLabelEl.textContent = "Analyzing...";
   try {
     const project = await api.analyzeProject({
       youtubeUrl,
@@ -311,7 +312,7 @@ el.analyzeForm.addEventListener("submit", async (e) => {
     showToast(err.message, true);
   } finally {
     el.analyzeSubmitBtn.disabled = false;
-    el.analyzeSubmitBtn.textContent = "Analyze Stream";
+    analyzeLabelEl.textContent = "Analyze Stream";
   }
 });
 
@@ -392,16 +393,20 @@ el.saveClipBtn.addEventListener("click", async () => {
 el.prepareSubtitlesBtn.addEventListener("click", async () => {
   const clip = getSelectedClip();
   if (!state.project || !clip) return;
+  const targetProjectId = state.project.id;
 
   el.prepareSubtitlesBtn.disabled = true;
   setProgress(el.transcribeProgressWrap, el.transcribeProgressBar, el.transcribeProgressLabel, true, 15, "Dang tai doan & chay faster-whisper...");
   try {
-    await saveActiveClipChanges(true);
-    const { jobId } = await api.transcribeClip(state.project.id, clip.id);
+    const saved = await saveActiveClipChanges(true);
+    if (!saved) return;
+    const { jobId } = await api.transcribeClip(targetProjectId, clip.id);
     await pollJob(jobId, (job) => {
       setProgress(el.transcribeProgressWrap, el.transcribeProgressBar, el.transcribeProgressLabel, true, job.progress || 25, `Whisper: ${job.progress || 25}%`);
     });
-    const refreshed = await api.getProject(state.project.id);
+    if (state.project?.id !== targetProjectId) return;
+    const refreshed = await api.getProject(targetProjectId);
+    if (state.project?.id !== targetProjectId) return;
     state.project = refreshed;
     renderActiveClip();
     showToast("Da tao phu de xong. Ban co the sua truc tiep truoc khi Export.");
@@ -416,16 +421,20 @@ el.prepareSubtitlesBtn.addEventListener("click", async () => {
 el.exportClipBtn.addEventListener("click", async () => {
   const clip = getSelectedClip();
   if (!state.project || !clip) return;
+  const targetProjectId = state.project.id;
 
   el.exportClipBtn.disabled = true;
   setProgress(el.exportProgressWrap, el.exportProgressBar, el.exportProgressLabel, true, 15, "Dang render Short 1080x1920...");
   try {
-    await saveActiveClipChanges(true);
-    const { jobId } = await api.exportClip(state.project.id, clip.id);
+    const saved = await saveActiveClipChanges(true);
+    if (!saved) return;
+    const { jobId } = await api.exportClip(targetProjectId, clip.id);
     const doneJob = await pollJob(jobId, (job) => {
       setProgress(el.exportProgressWrap, el.exportProgressBar, el.exportProgressLabel, true, job.progress || 30, `Rendering: ${job.progress || 30}%`);
     });
-    const refreshed = await api.getProject(state.project.id);
+    if (state.project?.id !== targetProjectId) return;
+    const refreshed = await api.getProject(targetProjectId);
+    if (state.project?.id !== targetProjectId) return;
     state.project = refreshed;
     renderActiveClip();
     if (doneJob.result?.outputFilename) {
@@ -442,17 +451,20 @@ el.exportClipBtn.addEventListener("click", async () => {
 
 el.batchExportBtn.addEventListener("click", async () => {
   if (!state.project || state.batchIds.size === 0) return;
+  const targetProjectId = state.project.id;
 
   el.batchExportBtn.disabled = true;
   setProgress(el.batchProgressWrap, el.batchProgressBar, el.batchProgressLabel, true, 10, "Dang batch export...");
   try {
-    const { jobId } = await api.exportBatch(state.project.id, Array.from(state.batchIds));
+    const { jobId } = await api.exportBatch(targetProjectId, Array.from(state.batchIds));
     const doneJob = await pollJob(jobId, (job) => {
       setProgress(el.batchProgressWrap, el.batchProgressBar, el.batchProgressLabel, true, job.progress || 20, `Batch: ${job.progress || 20}%`);
     });
+    if (state.project?.id !== targetProjectId) return;
     const files = (doneJob.result?.outputs || []).map((o) => o.outputFilename);
     renderOutputLinks(el.batchOutputLinks, files);
-    const refreshed = await api.getProject(state.project.id);
+    const refreshed = await api.getProject(targetProjectId);
+    if (state.project?.id !== targetProjectId) return;
     state.project = refreshed;
     renderActiveClip();
     showToast(`Da xuat xong ${files.length} clip.`);

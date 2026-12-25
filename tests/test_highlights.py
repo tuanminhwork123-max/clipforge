@@ -244,6 +244,9 @@ def test_find_streamer_highlights_empty_heatmap_and_transcript_returns_empty_wit
     assert results == []
     assert called is False
 
+    # Also works without a Gemini API key when both heatmap and transcript are empty
+    assert find_streamer_highlights(meta, api_key="", client=None) == []
+
 
 @pytest.mark.parametrize("bad_key", ["", "   "])
 def test_find_streamer_highlights_missing_api_key_raises_config_error(bad_key: str) -> None:

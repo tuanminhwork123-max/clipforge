@@ -507,7 +507,7 @@ def test_default_publishers_expired_state_and_disconnected_platform_isolation(
 
     ig_conn = client.post(
         "/api/social/instagram/connect",
-        json={"redirectUri": "http://localhost:5173/callback"},
+        json={"redirectUri": "http://127.0.0.1:8000/api/social/instagram/callback"},
     )
     assert ig_conn.status_code == 200
     ig_cb = client.get(
@@ -515,7 +515,9 @@ def test_default_publishers_expired_state_and_disconnected_platform_isolation(
     )
     assert ig_cb.status_code == 200
     assert "</script><script>" not in ig_cb.text
-    assert "<\\/script>" in ig_cb.text
+    assert "\\u003c/script\\u003e" in ig_cb.text
+    assert ", '*'" not in ig_cb.text and ",'*'" not in ig_cb.text
+    assert "http://127.0.0.1:8000" in ig_cb.text
     assert "ig-secret" not in ig_cb.text
 
     pub_res = client.post(
@@ -533,3 +535,67 @@ def test_default_publishers_expired_state_and_disconnected_platform_isolation(
     assert job["result"]["platforms"]["youtube"]["status"] == "SUCCEEDED"
     assert job["result"]["platforms"]["facebook"]["status"] == "FAILED"
     assert "not connected" in job["result"]["platforms"]["facebook"]["error"].lower()
+
+
+def test_dpapi_token_encryption_strict_redirect_and_oauth_callback_error_html(
+    tmp_path: Path,
+) -> None:
+    import sys
+
+    store = AppStore(tmp_path / "data")
+    settings = _make_settings(tmp_path)
+    token_store = SocialTokenStore(settings.secrets_dir)
+    token_store.save_tokens(
+        "youtube",
+        {
+            "access_token": "DPAPI_SECRET_ACCESS",
+            "refresh_token": "DPAPI_SECRET_REFRESH",
+            "account_name": "EncryptedChannel",
+        },
+    )
+
+    raw_disk = token_store.tokens_path.read_text(encoding="utf-8")
+    if sys.platform == "win32":
+        assert "DPAPI_SECRET_ACCESS" not in raw_disk
+        assert "DPAPI_SECRET_REFRESH" not in raw_disk
+        assert '"enc": "dpapi"' in raw_disk
+    loaded = token_store.get_tokens("youtube")
+    assert loaded is not None
+    assert loaded["access_token"] == "DPAPI_SECRET_ACCESS"
+
+    class FailingExchangePub(FakePublisher):
+        def exchange_code(self, code: str, redirect_uri: str) -> dict[str, Any]:
+            raise RuntimeError("No linked <Instagram> Business Account")
+
+    app = create_app(
+        store=store,
+        settings=settings,
+        token_store=token_store,
+        publishers=_make_publishers(instagram=FailingExchangePub("instagram")),
+    )
+    client = TestClient(app)
+
+    bad_port = client.post(
+        "/api/social/instagram/connect",
+        json={"redirectUri": "http://127.0.0.1:5173/api/social/instagram/callback"},
+    )
+    assert bad_port.status_code == 400
+    assert bad_port.json()["error"]["code"] == "INVALID_REDIRECT_URI"
+
+    bad_path = client.post(
+        "/api/social/instagram/connect",
+        json={"redirectUri": "http://127.0.0.1:8000/wrong/path"},
+    )
+    assert bad_path.status_code == 400
+    assert bad_path.json()["error"]["code"] == "INVALID_REDIRECT_URI"
+
+    conn = client.post("/api/social/instagram/connect")
+    assert conn.status_code == 200
+    cb = client.get(
+        f"/api/social/instagram/callback?code=c1&state={conn.json()['state']}"
+    )
+    assert cb.status_code == 400
+    assert "text/html" in cb.headers["content-type"]
+    assert "No linked &lt;Instagram&gt; Business Account" in cb.text
+    assert "clipforge:oauth-error" in cb.text
+

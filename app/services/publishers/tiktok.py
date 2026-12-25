@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 import time
 from typing import Any, Callable
 from urllib.parse import urlencode
@@ -8,7 +7,7 @@ from urllib.parse import urlencode
 import httpx
 
 from app.schemas import AccountCapabilities, AppError, PublishOutcome, SocialPlatform
-from app.services.publishers.base import PublishPayload
+from app.services.publishers.base import PublishPayload, compute_expires_at, redact_secrets
 
 TIKTOK_AUTH_URL = "https://www.tiktok.com/v2/auth/authorize/"
 TIKTOK_TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/"
@@ -21,7 +20,13 @@ TIKTOK_SCOPES = "user.info.basic,video.publish,video.upload"
 
 def _default_request_fn(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
     timeout = kwargs.pop("timeout", 60.0)
-    resp = httpx.request(method, url, timeout=timeout, **kwargs)
+    safe_url = url.split("?", 1)[0]
+    try:
+        resp = httpx.request(method, url, timeout=timeout, **kwargs)
+    except httpx.HTTPError as exc:
+        raise RuntimeError(
+            f"TikTok API network error at {safe_url}: {type(exc).__name__}"
+        ) from exc
     if resp.status_code >= 400:
         err_detail = f"HTTP {resp.status_code}"
         try:
@@ -38,25 +43,19 @@ def _default_request_fn(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
     return resp.json() if resp.content else {}
 
 
-def _check_tiktok_payload(payload: dict[str, Any]) -> dict[str, Any]:
+def _check_tiktok_payload(payload: dict[str, Any], *secrets: str) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise RuntimeError("Unexpected response from TikTok API.")
     err = payload.get("error")
     if isinstance(err, str) and err:
         desc = payload.get("error_description") or err
-        raise RuntimeError(f"TikTok OAuth error: {desc}")
+        raise RuntimeError(redact_secrets(f"TikTok OAuth error: {desc}", *secrets))
     if isinstance(err, dict):
         code = err.get("code")
         if code not in (None, "", "ok"):
             msg = err.get("message") or code
-            raise RuntimeError(f"TikTok API error ({code}): {msg}")
+            raise RuntimeError(redact_secrets(f"TikTok API error ({code}): {msg}", *secrets))
     return payload
-
-
-def _compute_expires_at(expires_in: Any) -> str | None:
-    if isinstance(expires_in, (int, float)) and expires_in > 0:
-        return (datetime.now(timezone.utc) + timedelta(seconds=int(expires_in))).isoformat()
-    return None
 
 
 class TikTokPublisher:
@@ -110,19 +109,24 @@ class TikTokPublisher:
 
     def exchange_code(self, code: str, redirect_uri: str) -> dict[str, Any]:
         self._require_configured()
-        raw_resp = self._request(
-            "POST",
-            TIKTOK_TOKEN_URL,
-            data={
-                "client_key": self.client_key,
-                "client_secret": self.client_secret,
-                "code": code,
-                "grant_type": "authorization_code",
-                "redirect_uri": redirect_uri,
-            },
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-        )
-        payload = _check_tiktok_payload(raw_resp)
+        try:
+            raw_resp = self._request(
+                "POST",
+                TIKTOK_TOKEN_URL,
+                data={
+                    "client_key": self.client_key,
+                    "client_secret": self.client_secret,
+                    "code": code,
+                    "grant_type": "authorization_code",
+                    "redirect_uri": redirect_uri,
+                },
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+        except AppError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(redact_secrets(str(exc), self.client_secret)) from exc
+        payload = _check_tiktok_payload(raw_resp, self.client_secret)
         token_body = payload.get("data") if isinstance(payload.get("data"), dict) and "access_token" not in payload else payload
         access_token = token_body.get("access_token")
         if not access_token:
@@ -132,7 +136,7 @@ class TikTokPublisher:
         return {
             "access_token": access_token,
             "refresh_token": token_body.get("refresh_token"),
-            "expires_at": _compute_expires_at(token_body.get("expires_in")),
+            "expires_at": compute_expires_at(token_body.get("expires_in")),
             "account_name": str(account_name) if account_name else None,
         }
 

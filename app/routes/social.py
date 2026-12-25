@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html as html_lib
 import json
 from typing import Any
 from urllib.parse import urlparse
@@ -51,15 +52,59 @@ def _require_publisher(
     return publisher
 
 
-def _validate_local_redirect_uri(redirect_uri: str) -> str:
+def _validate_local_redirect_uri(
+    redirect_uri: str, platform: SocialPlatform, settings: Settings
+) -> str:
     parsed = urlparse(redirect_uri)
-    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost"):
+    expected_base = urlparse(settings.oauth_base_url)
+    expected_port = expected_base.port or (80 if expected_base.scheme == "http" else 443)
+    parsed_port = parsed.port or (80 if parsed.scheme == "http" else 443)
+    expected_path = f"/api/social/{platform}/callback"
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname not in ("127.0.0.1", "localhost")
+        or parsed_port != expected_port
+        or parsed.path != expected_path
+        or parsed.query
+        or parsed.fragment
+    ):
         raise AppError(
             400,
             "INVALID_REDIRECT_URI",
-            "redirectUri must start with http://127.0.0.1 or http://localhost.",
+            f"redirectUri must be a local URL matching {expected_path} on port {expected_port}.",
         )
     return redirect_uri
+
+
+def _safe_json_for_script(payload: dict[str, Any]) -> str:
+    return (
+        json.dumps(payload)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
+def _callback_html_response(
+    *,
+    status_code: int,
+    title: str,
+    body_text: str,
+    message: dict[str, Any],
+    target_origin: str,
+) -> HTMLResponse:
+    safe_title = html_lib.escape(title)
+    safe_body = html_lib.escape(body_text)
+    safe_json = _safe_json_for_script(message)
+    safe_origin = _safe_json_for_script({"o": target_origin})[6:-1]  # quoted string literal
+    page = (
+        f"<!DOCTYPE html><html><head><meta charset='utf-8'>"
+        f"<title>{safe_title}</title></head>"
+        f"<body><p>{safe_body}</p>"
+        f"<script>if(window.opener){{window.opener.postMessage({safe_json},{safe_origin});}}"
+        "window.close();</script></body></html>"
+    )
+    return HTMLResponse(content=page, status_code=status_code)
 
 
 @router.get("/social/accounts", response_model=SocialAccountsResponse)
@@ -82,7 +127,9 @@ def connect_social_account(
     """Initiate OAuth authorization for a social platform with a one-time CSRF state."""
     publisher = _require_publisher(publishers, platform)
     if payload is not None and payload.redirect_uri is not None:
-        redirect_uri = _validate_local_redirect_uri(payload.redirect_uri)
+        redirect_uri = _validate_local_redirect_uri(
+            payload.redirect_uri, platform, settings
+        )
     else:
         redirect_uri = f"{settings.oauth_base_url.rstrip('/')}/api/social/{platform}/callback"
 
@@ -102,14 +149,53 @@ def oauth_callback(
 ) -> HTMLResponse:
     """Handle OAuth callback, verify CSRF state once, store tokens, and notify opener."""
     redirect_uri = token_store.consume_state(state, platform)
-    if error:
-        raise AppError(400, "OAUTH_ERROR", f"OAuth authorization failed: {error}")
-    if not code:
-        raise AppError(400, "MISSING_OAUTH_CODE", "Missing authorization code.")
+    parsed_redir = urlparse(redirect_uri)
+    target_origin = f"{parsed_redir.scheme}://{parsed_redir.netloc}"
 
-    publisher = _require_publisher(publishers, platform)
-    token_data = publisher.exchange_code(code, redirect_uri)
-    token_store.save_tokens(platform, token_data)
+    if error:
+        err_msg = f"OAuth authorization failed: {error}"
+        return _callback_html_response(
+            status_code=400,
+            title="ClipForge Social Error",
+            body_text=err_msg,
+            message={
+                "type": "clipforge:oauth-error",
+                "platform": platform,
+                "error": err_msg,
+            },
+            target_origin=target_origin,
+        )
+    if not code:
+        err_msg = "Missing authorization code."
+        return _callback_html_response(
+            status_code=400,
+            title="ClipForge Social Error",
+            body_text=err_msg,
+            message={
+                "type": "clipforge:oauth-error",
+                "platform": platform,
+                "error": err_msg,
+            },
+            target_origin=target_origin,
+        )
+
+    try:
+        publisher = _require_publisher(publishers, platform)
+        token_data = publisher.exchange_code(code, redirect_uri)
+        token_store.save_tokens(platform, token_data)
+    except Exception as exc:
+        err_msg = str(exc) or "Social OAuth token exchange failed."
+        return _callback_html_response(
+            status_code=400,
+            title="ClipForge Social Error",
+            body_text=err_msg,
+            message={
+                "type": "clipforge:oauth-error",
+                "platform": platform,
+                "error": err_msg,
+            },
+            target_origin=target_origin,
+        )
 
     message = {
         "type": "clipforge:oauth-complete",
@@ -117,15 +203,13 @@ def oauth_callback(
         "connected": True,
         "accountName": token_data.get("account_name") or token_data.get("accountName"),
     }
-    safe_json = json.dumps(message).replace("</", "<\\/")
-    html = (
-        "<!DOCTYPE html><html><head><meta charset='utf-8'>"
-        "<title>ClipForge Social Connected</title></head>"
-        "<body><p>Account connected. You can close this window.</p>"
-        f"<script>if(window.opener){{window.opener.postMessage({safe_json},'*');}}"
-        "window.close();</script></body></html>"
+    return _callback_html_response(
+        status_code=200,
+        title="ClipForge Social Connected",
+        body_text="Account connected. You can close this window.",
+        message=message,
+        target_origin=target_origin,
     )
-    return HTMLResponse(content=html, status_code=200)
 
 
 @router.delete("/social/{platform}/disconnect", status_code=204)

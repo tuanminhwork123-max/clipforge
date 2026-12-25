@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import base64
+import ctypes
+from ctypes import wintypes
 import json
 import os
 from pathlib import Path
@@ -18,6 +21,80 @@ from app.schemas import (
 from app.services.publishers.base import SOCIAL_PLATFORMS, SocialPublisher
 
 
+def _dpapi_protect(plaintext: bytes) -> bytes:
+    """Encrypt bytes for the current Windows user via DPAPI."""
+    class _DataBlob(ctypes.Structure):
+        _fields_ = [
+            ("cbData", wintypes.DWORD),
+            ("pbData", ctypes.POINTER(ctypes.c_byte)),
+        ]
+
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(_DataBlob),
+        wintypes.LPCWSTR,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_DataBlob),
+    ]
+    crypt32.CryptProtectData.restype = wintypes.BOOL
+
+    buf = (ctypes.c_byte * len(plaintext)).from_buffer_copy(plaintext)
+    in_blob = _DataBlob(len(plaintext), buf)
+    out_blob = _DataBlob()
+    if not crypt32.CryptProtectData(
+        ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)
+    ):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        if out_blob.pbData:
+            kernel32.LocalFree(out_blob.pbData)
+
+
+def _dpapi_unprotect(ciphertext: bytes) -> bytes:
+    """Decrypt bytes protected by _dpapi_protect for the current Windows user."""
+    class _DataBlob(ctypes.Structure):
+        _fields_ = [
+            ("cbData", wintypes.DWORD),
+            ("pbData", ctypes.POINTER(ctypes.c_byte)),
+        ]
+
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(_DataBlob),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_DataBlob),
+    ]
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+
+    buf = (ctypes.c_byte * len(ciphertext)).from_buffer_copy(ciphertext)
+    in_blob = _DataBlob(len(ciphertext), buf)
+    out_blob = _DataBlob()
+    if not crypt32.CryptUnprotectData(
+        ctypes.byref(in_blob), None, None, None, None, 0x01, ctypes.byref(out_blob)
+    ):
+        raise ctypes.WinError()
+    try:
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        if out_blob.pbData:
+            kernel32.LocalFree(out_blob.pbData)
+
+
 class SocialTokenStore:
     """Thread-safe local OAuth token persistence and one-time CSRF state registry."""
 
@@ -32,11 +109,28 @@ class SocialTokenStore:
         if not self.tokens_path.is_file():
             return {}
         raw = json.loads(self.tokens_path.read_text(encoding="utf-8"))
-        return raw if isinstance(raw, dict) else {}
+        if not isinstance(raw, dict):
+            return {}
+        if raw.get("enc") == "dpapi" and isinstance(raw.get("data"), str):
+            ciphertext = base64.b64decode(raw["data"].encode("ascii"))
+            plaintext = _dpapi_unprotect(ciphertext)
+            decoded = json.loads(plaintext.decode("utf-8"))
+            return decoded if isinstance(decoded, dict) else {}
+        return raw
 
     def _write_all_atomic(self, data: dict[str, dict[str, Any]]) -> None:
         self.secrets_dir.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(data, indent=2)
+        if os.name == "nt":
+            plaintext = json.dumps(data, indent=2).encode("utf-8")
+            envelope = {
+                "v": 1,
+                "enc": "dpapi",
+                "data": base64.b64encode(_dpapi_protect(plaintext)).decode("ascii"),
+            }
+            payload = json.dumps(envelope, indent=2)
+        else:
+            os.chmod(self.secrets_dir, 0o700)
+            payload = json.dumps(data, indent=2)
         tmp_path: str | None = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -49,6 +143,8 @@ class SocialTokenStore:
                 tmp.write(payload)
                 tmp.flush()
                 tmp_path = tmp.name
+            if os.name != "nt":
+                os.chmod(tmp_path, 0o600)
             os.replace(tmp_path, self.tokens_path)
         except Exception:
             if tmp_path and os.path.exists(tmp_path):

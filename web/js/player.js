@@ -8,7 +8,7 @@ function loadYouTubeIframeApi() {
   if (ytApiPromise) {
     return ytApiPromise;
   }
-  ytApiPromise = new Promise((resolve) => {
+  ytApiPromise = new Promise((resolve, reject) => {
     const prevReady = window.onYouTubeIframeAPIReady;
     window.onYouTubeIframeAPIReady = () => {
       if (typeof prevReady === "function") {
@@ -19,6 +19,10 @@ function loadYouTubeIframeApi() {
     const tag = document.createElement("script");
     tag.src = "https://www.youtube.com/iframe_api";
     tag.async = true;
+    tag.onerror = () => {
+      ytApiPromise = null;
+      reject(new Error("YouTube IFrame API failed to load"));
+    };
     document.head.appendChild(tag);
   });
   return ytApiPromise;
@@ -31,6 +35,7 @@ export class ClipPlayerController {
     this.openYoutubeLinkEl = openYoutubeLinkEl;
     this.player = null;
     this.currentVideoId = null;
+    this.currentStartSec = 0;
     this.embedBlocked = false;
     this.loopTimer = null;
   }
@@ -63,12 +68,20 @@ export class ClipPlayerController {
     if (!videoId) return;
     this.stopLoop();
     this.hideEmbedFallback();
-    this._updateFallbackLink(videoId, startSec);
+    this.currentStartSec = Math.max(0, Number(startSec) || 0);
+    this._updateFallbackLink(videoId, this.currentStartSec);
     this.currentVideoId = videoId;
 
-    const YT = await loadYouTubeIframeApi();
+    let YT;
+    try {
+      YT = await loadYouTubeIframeApi();
+    } catch {
+      this.showEmbedFallback(this.currentVideoId, this.currentStartSec);
+      return;
+    }
+
     if (this.player && typeof this.player.loadVideoById === "function") {
-      this.player.loadVideoById({ videoId, startSeconds: Math.max(0, Number(startSec) || 0) });
+      this.player.loadVideoById({ videoId, startSeconds: this.currentStartSec });
       return;
     }
 
@@ -78,13 +91,13 @@ export class ClipPlayerController {
         playsinline: 1,
         rel: 0,
         modestbranding: 1,
-        start: Math.max(0, Math.floor(Number(startSec) || 0)),
+        start: Math.floor(this.currentStartSec),
       },
       events: {
         onError: (event) => {
           // Codes 101 and 150 mean embedding is disabled by owner/copyright holder.
           if (event?.data === 101 || event?.data === 150) {
-            this.showEmbedFallback(this.currentVideoId, startSec);
+            this.showEmbedFallback(this.currentVideoId, this.currentStartSec);
           }
         },
       },
@@ -93,6 +106,7 @@ export class ClipPlayerController {
 
   seekTo(seconds) {
     const target = Math.max(0, Number(seconds) || 0);
+    this.currentStartSec = target;
     this._updateFallbackLink(this.currentVideoId, target);
     if (this.player && !this.embedBlocked && typeof this.player.seekTo === "function") {
       this.player.seekTo(target, true);

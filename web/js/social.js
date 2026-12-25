@@ -545,7 +545,7 @@ export function initSocialUI({ showToast }) {
     ) {
       return;
     }
-    if (state.oauthPopup && event.source !== state.oauthPopup) {
+    if (!state.oauthPopup || event.source !== state.oauthPopup) {
       return;
     }
     if (event.data?.type === "clipforge:oauth-complete") {
@@ -553,6 +553,11 @@ export function initSocialUI({ showToast }) {
       refreshAccounts();
       const name = PLATFORM_LABELS[event.data.platform] || event.data.platform || "Social";
       showToast(`Da ket noi ${name} thanh cong!`);
+    } else if (event.data?.type === "clipforge:oauth-error") {
+      stopOAuthWatcher();
+      const name = PLATFORM_LABELS[event.data.platform] || event.data.platform || "Social";
+      const errText = event.data.error || "Ket noi that bai";
+      showToast(`${name}: ${errText}`, true);
     }
   });
 

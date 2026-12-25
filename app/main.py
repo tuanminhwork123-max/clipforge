@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -66,6 +67,47 @@ def create_app(
     application.state.store = active_store
     application.state.token_store = active_token_store
     application.state.publishers = active_publishers
+
+    _allowed_hosts = {"127.0.0.1", "localhost", "testserver"}
+    _allowed_origins = {"127.0.0.1", "localhost", "testserver"}
+    _mutating_methods = {"POST", "PATCH", "PUT", "DELETE"}
+
+    @application.middleware("http")
+    async def _local_host_and_origin_guard(request: Request, call_next: Any) -> Any:
+        host_header = (request.headers.get("host") or "").strip().lower()
+        try:
+            hostname = urlparse(f"http://{host_header}").hostname if host_header else None
+        except ValueError:
+            hostname = None
+        if hostname not in _allowed_hosts:
+            return _error_response(
+                403,
+                "FORBIDDEN_HOST",
+                "Requests are restricted to localhost addresses.",
+            )
+
+        if request.method.upper() in _mutating_methods:
+            origin = (request.headers.get("origin") or "").strip()
+            if origin:
+                try:
+                    origin_host = urlparse(origin).hostname
+                except ValueError:
+                    origin_host = None
+                if origin_host not in _allowed_origins:
+                    return _error_response(
+                        403,
+                        "FORBIDDEN_ORIGIN",
+                        "Cross-origin state-changing requests are forbidden.",
+                    )
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_fetch_site == "cross-site":
+                return _error_response(
+                    403,
+                    "FORBIDDEN_ORIGIN",
+                    "Cross-site state-changing requests are forbidden.",
+                )
+
+        return await call_next(request)
 
     @application.exception_handler(AppError)
     async def _handle_app_error(_: Request, exc: AppError) -> JSONResponse:

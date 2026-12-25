@@ -180,6 +180,7 @@ def test_fetch_video_context_uses_ydl_without_downloading() -> None:
     assert captured["opts"]["skip_download"] is True
     assert captured["opts"]["writesubtitles"] is True
     assert captured["opts"]["writeautomaticsub"] is True
+    assert captured["opts"]["noplaylist"] is True
 
 
 def test_fetch_video_context_raises_app_error_on_invalid_url_or_yt_dlp_failure() -> None:
@@ -260,6 +261,7 @@ def test_download_clip_segment_validates_range_and_configures_yt_dlp(tmp_path: P
     assert out_file.exists()
     opts = captured["opts"]
     assert opts["force_keyframes_at_cuts"] is True
+    assert opts["noplaylist"] is True
     assert opts["outtmpl"] == str(out_file)
     assert opts["merge_output_format"] == "mp4"
     assert opts["format"] == "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b"

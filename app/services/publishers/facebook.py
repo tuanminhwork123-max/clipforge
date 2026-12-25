@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlencode
@@ -8,7 +7,7 @@ from urllib.parse import urlencode
 import httpx
 
 from app.schemas import AccountCapabilities, AppError, PublishOutcome, SocialPlatform
-from app.services.publishers.base import PublishPayload
+from app.services.publishers.base import PublishPayload, compute_expires_at, redact_secrets
 
 META_AUTH_URL = "https://www.facebook.com/v21.0/dialog/oauth"
 META_GRAPH_BASE = "https://graph.facebook.com/v21.0"
@@ -16,20 +15,6 @@ META_TOKEN_URL = f"{META_GRAPH_BASE}/oauth/access_token"
 META_ACCOUNTS_URL = f"{META_GRAPH_BASE}/me/accounts"
 META_ACCOUNTS_FIELDS = "id,name,access_token,instagram_business_account{id,username}"
 FACEBOOK_SCOPES = "pages_show_list,pages_read_engagement,pages_manage_posts"
-
-
-def _redact_secrets(text: str, *secrets: str) -> str:
-    cleaned = text
-    for secret in secrets:
-        if secret:
-            cleaned = cleaned.replace(secret, "[REDACTED]")
-    return cleaned
-
-
-def _compute_expires_at(expires_in: Any) -> str | None:
-    if isinstance(expires_in, (int, float)) and expires_in > 0:
-        return (datetime.now(timezone.utc) + timedelta(seconds=int(expires_in))).isoformat()
-    return None
 
 
 def _meta_default_request(method: str, url: str, **kwargs: Any) -> dict[str, Any]:
@@ -69,7 +54,7 @@ def _meta_check_payload(
             msg = err.get("message") or err.get("type") or err.get("code") or "Unknown Meta API error"
         else:
             msg = str(err)
-        raise RuntimeError(_redact_secrets(f"{context}: {msg}", *secrets))
+        raise RuntimeError(redact_secrets(f"{context}: {msg}", *secrets))
     return payload
 
 
@@ -87,7 +72,7 @@ def _meta_request(
     except AppError:
         raise
     except Exception as exc:
-        raise RuntimeError(_redact_secrets(str(exc), *secrets)) from exc
+        raise RuntimeError(redact_secrets(str(exc), *secrets)) from exc
     return _meta_check_payload(resp, context, *secrets)
 
 
@@ -160,7 +145,7 @@ def _meta_exchange_and_fetch_pages(
     )
     raw_pages = accounts_resp.get("data") or []
     pages = [page for page in raw_pages if isinstance(page, dict)]
-    return str(user_access_token), _compute_expires_at(token_resp.get("expires_in")), pages
+    return str(user_access_token), compute_expires_at(token_resp.get("expires_in")), pages
 
 
 def _read_video_bytes(video_path: Path) -> bytes:

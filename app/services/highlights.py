@@ -7,6 +7,7 @@ from google import genai
 from pydantic import ValidationError
 
 from app.schemas import AppError, CamelModel
+from app.services.publishers.base import redact_secrets
 from app.services.youtube import VideoMetadata
 
 
@@ -90,25 +91,27 @@ def find_streamer_highlights(
     client: Any = None,
 ) -> list[ClipSuggestion]:
     """Scan stream heatmap + transcript with Gemini 2.5 Flash and return clamped clip suggestions."""
+    transcript_lines = _format_transcript(meta.transcript_segments)
+    if max_clips <= 0 or (not meta.heatmap and not transcript_lines):
+        return []
+
+    secret_key = api_key.strip() if isinstance(api_key, str) else ""
     if client is None:
-        if not isinstance(api_key, str) or not api_key.strip():
+        if not secret_key:
             raise AppError(
                 400,
                 "CONFIG_ERROR",
                 "Gemini API key is required for highlight detection",
             )
         try:
-            client = genai.Client(api_key=api_key.strip())
+            client = genai.Client(api_key=secret_key)
         except Exception as exc:
+            safe_err = redact_secrets(str(exc), secret_key)
             raise AppError(
                 502,
                 "HIGHLIGHT_GENERATION_ERROR",
-                f"Failed to initialize Gemini client: {exc}",
+                f"Failed to initialize Gemini client: {safe_err}",
             ) from exc
-
-    transcript_lines = _format_transcript(meta.transcript_segments)
-    if max_clips <= 0 or (not meta.heatmap and not transcript_lines):
-        return []
 
     prompt = _build_prompt(meta, max_clips, transcript_lines)
 
@@ -124,10 +127,11 @@ def find_streamer_highlights(
     except AppError:
         raise
     except Exception as exc:
+        safe_err = redact_secrets(str(exc), secret_key)
         raise AppError(
             502,
             "HIGHLIGHT_GENERATION_ERROR",
-            f"Gemini highlight generation failed: {exc}",
+            f"Gemini highlight generation failed: {safe_err}",
         ) from exc
 
     parsed_raw = getattr(response, "parsed", None)

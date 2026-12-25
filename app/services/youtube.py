@@ -233,6 +233,7 @@ def fetch_video_context(url: str, ydl_factory: Callable[[dict[str, Any]], Any] |
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
+        "noplaylist": True,
         "writesubtitles": True,
         "writeautomaticsub": True,
         "skip_download": True,
@@ -294,6 +295,7 @@ def download_clip_segment(
     ydl_opts: dict[str, Any] = {
         "quiet": True,
         "no_warnings": True,
+        "noplaylist": True,
         "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[ext=mp4]/b",
         "outtmpl": str(output_path),
         "merge_output_format": "mp4",

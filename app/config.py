@@ -18,6 +18,7 @@ def resolve_binary(name: str, project_root: Path) -> str | None:
     return shutil.which(name)
 
 
+@lru_cache(maxsize=4)
 def probe_nvenc(ffmpeg_path: str | None) -> bool:
     """Return True if the resolved ffmpeg binary lists h264_nvenc."""
     if not ffmpeg_path:
