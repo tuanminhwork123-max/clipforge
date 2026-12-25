@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -69,7 +70,7 @@ def create_app(
             422,
             "VALIDATION_ERROR",
             "Request validation failed",
-            list(exc.errors()),
+            jsonable_encoder(exc.errors()),
         )
 
     @application.exception_handler(Exception)

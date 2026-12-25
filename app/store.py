@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 import threading
 from typing import Any, Literal
@@ -22,7 +23,7 @@ class AppStore:
         self._idempotency: dict[str, dict[str, Any]] = {}
 
     def _project_path(self, project_id: str) -> Path:
-        if not project_id or any(sep in project_id for sep in ("/", "\\", "..")):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", project_id):
             raise AppError(400, "INVALID_ID", "Invalid project identifier")
         return self.projects_dir / f"{project_id}.json"
 

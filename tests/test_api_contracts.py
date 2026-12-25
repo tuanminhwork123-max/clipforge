@@ -10,6 +10,7 @@ from app.main import create_app
 from app.schemas import (
     AppError,
     Clip,
+    CreateClipRequest,
     HeatmapPoint,
     Project,
     SubtitleCue,
@@ -91,6 +92,36 @@ def test_unified_error_handlers_for_validation_http_and_unhandled(tmp_path: Path
     crash_err = crash_res.json()
     assert crash_err["error"]["code"] == "INTERNAL_ERROR"
     assert "secret-internal-trace-marker" not in crash_err["error"]["message"]
+
+
+def test_model_validator_value_error_serializes_cleanly(tmp_path: Path) -> None:
+    store = AppStore(tmp_path / "data")
+    app = create_app(store=store, settings=_make_settings(tmp_path))
+
+    probe_router = APIRouter()
+
+    @probe_router.post("/api/_test/clip")
+    def _clip(payload: CreateClipRequest) -> dict[str, float]:
+        return {"startSec": payload.start_sec, "endSec": payload.end_sec}
+
+    app.include_router(probe_router)
+    client = TestClient(app)
+
+    res = client.post("/api/_test/clip", json={"startSec": 40.0, "endSec": 10.0})
+    assert res.status_code == 422
+    body = res.json()
+    assert body["error"]["code"] == "VALIDATION_ERROR"
+    assert isinstance(body["error"]["details"], list)
+    assert "endSec must be greater than startSec" in str(body["error"]["details"])
+
+
+@pytest.mark.parametrize("bad_id", ["", ".", "..", "a/b", "a\\b", "foo:bar", "proj.json"])
+def test_store_rejects_invalid_project_ids(tmp_path: Path, bad_id: str) -> None:
+    store = AppStore(tmp_path / "data")
+    with pytest.raises(AppError) as exc_info:
+        store.get_project(bad_id)
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.code == "INVALID_ID"
 
 
 def test_app_store_idempotency_lifecycle(tmp_path: Path) -> None:
