@@ -20,6 +20,7 @@ from app.routes.social import router as social_router
 from app.schemas import APIErrorDetail, APIErrorResponse, AppError, SocialPlatform
 from app.services.publishers import SocialPublisher, get_publishers
 from app.services.publishers.token_store import SocialTokenStore
+from app.services.youtube import _ensure_ffmpeg_in_path
 from app.store import AppStore
 
 
@@ -51,6 +52,7 @@ def create_app(
 ) -> FastAPI:
     """Create and configure the ClipForge FastAPI application."""
     active_settings = settings or get_settings()
+    _ensure_ffmpeg_in_path(active_settings.ffmpeg_path)
     active_store = store or AppStore(active_settings.data_dir)
     active_token_store = token_store or SocialTokenStore(active_settings.secrets_dir)
     active_publishers = (

@@ -488,6 +488,7 @@ def test_download_clip_segment_adds_ffmpeg_dir_to_path_for_ytdlp_partial_downloa
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import os
+    from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
     custom_bin = tmp_path / "custom_bin"
     custom_bin.mkdir()
@@ -496,6 +497,7 @@ def test_download_clip_segment_adds_ffmpeg_dir_to_path_for_ytdlp_partial_downloa
     out_file = tmp_path / "seg.mp4"
 
     monkeypatch.setenv("PATH", "")
+    prior_ctx = FFmpegPostProcessor._ffmpeg_location.get()
     seen: dict[str, Any] = {}
 
     class CaptureYDL:
@@ -510,6 +512,7 @@ def test_download_clip_segment_adds_ffmpeg_dir_to_path_for_ytdlp_partial_downloa
 
         def download(self, _urls: list[str]) -> int:
             seen["path_entries"] = os.environ.get("PATH", "").split(os.pathsep)
+            seen["ctx_location"] = FFmpegPostProcessor._ffmpeg_location.get()
             out_file.write_bytes(b"mp4")
             return 0
 
@@ -524,3 +527,5 @@ def test_download_clip_segment_adds_ffmpeg_dir_to_path_for_ytdlp_partial_downloa
 
     assert seen["opts"]["ffmpeg_location"] == str(custom_bin)
     assert str(custom_bin) in seen["path_entries"]
+    assert seen["ctx_location"] == str(custom_bin)
+    assert FFmpegPostProcessor._ffmpeg_location.get() == prior_ctx

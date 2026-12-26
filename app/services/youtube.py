@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 import yt_dlp
+from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 from yt_dlp.utils import download_range_func
 
 from app.schemas import AppError, HeatmapPoint
@@ -381,6 +382,9 @@ def download_clip_segment(
         ydl_opts["ffmpeg_location"] = bin_dir
 
     factory = ydl_factory or yt_dlp.YoutubeDL
+    ffmpeg_ctx_token = (
+        FFmpegPostProcessor._ffmpeg_location.set(bin_dir) if bin_dir else None
+    )
     try:
         with _scoped_cookie_opts(
             ydl_opts,
@@ -397,6 +401,9 @@ def download_clip_segment(
             "YOUTUBE_DOWNLOAD_ERROR",
             f"Failed to download clip segment: {exc}",
         ) from exc
+    finally:
+        if ffmpeg_ctx_token is not None:
+            FFmpegPostProcessor._ffmpeg_location.reset(ffmpeg_ctx_token)
 
     if not output_path.exists():
         raise AppError(
