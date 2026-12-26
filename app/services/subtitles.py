@@ -7,7 +7,7 @@ from app.schemas import SubtitleCue
 
 _MAX_LINE_CHARS = 34
 
-_ASS_HEADER = """[Script Info]
+_ASS_HEADER_TEMPLATE = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
@@ -16,7 +16,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Arial,62,&H0000FFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,240,1
+Style: Default,Arial,62,&H0000FFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"""
@@ -89,12 +89,16 @@ def _format_cue_dialogue_text(cue: SubtitleCue, max_chars: int = _MAX_LINE_CHARS
     return "".join(parts)
 
 
-def build_ass_subtitles(cues: list[SubtitleCue], output_ass_path: Path) -> Path:
+def build_ass_subtitles(
+    cues: list[SubtitleCue],
+    output_ass_path: Path,
+    margin_v: int = 240,
+) -> Path:
     """Compile SubtitleCue entries into a 1080x1920 UTF-8 BOM ASS subtitle file."""
     out_path = Path(output_ass_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    lines = [_ASS_HEADER]
+    lines = [_ASS_HEADER_TEMPLATE.format(margin_v=int(margin_v))]
     for cue in cues:
         if not cue.text.strip():
             continue

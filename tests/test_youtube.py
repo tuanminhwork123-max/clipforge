@@ -463,3 +463,45 @@ def test_ytdlp_cookie_options_file_browser_and_missing_file(tmp_path: Path) -> N
         cookies_from_browser="edge:Profile 1",
     )
     assert captured[-1]["cookiesfrombrowser"] == ("edge", "Profile 1")
+
+
+def test_download_clip_segment_adds_ffmpeg_dir_to_path_for_ytdlp_partial_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    custom_bin = tmp_path / "custom_bin"
+    custom_bin.mkdir()
+    ffmpeg_bin = custom_bin / "ffmpeg.exe"
+    ffmpeg_bin.write_bytes(b"exe")
+    out_file = tmp_path / "seg.mp4"
+
+    monkeypatch.setenv("PATH", "")
+    seen: dict[str, Any] = {}
+
+    class CaptureYDL:
+        def __init__(self, opts: dict[str, Any]) -> None:
+            seen["opts"] = opts
+
+        def __enter__(self) -> CaptureYDL:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def download(self, _urls: list[str]) -> int:
+            seen["path_entries"] = os.environ.get("PATH", "").split(os.pathsep)
+            out_file.write_bytes(b"mp4")
+            return 0
+
+    download_clip_segment(
+        "https://youtu.be/dQw4w9WgXcQ",
+        start_sec=0.0,
+        end_sec=10.0,
+        output_path=out_file,
+        ffmpeg_path=str(ffmpeg_bin),
+        ydl_factory=CaptureYDL,
+    )
+
+    assert seen["opts"]["ffmpeg_location"] == str(custom_bin)
+    assert str(custom_bin) in seen["path_entries"]

@@ -168,6 +168,7 @@ def create_clip(
             start_sec=payload.start_sec,
             end_sec=payload.end_sec,
             hook_text=payload.hook_text or "",
+            frame_ratio=payload.frame_ratio or "16:9",
         )
         project.clips.append(clip)
         project.updated_at = utc_now_iso()
@@ -196,11 +197,23 @@ def update_clip(
 
         updates = {
             field: value
-            for field in ("title", "start_sec", "end_sec", "hook_text", "subtitles")
+            for field in (
+                "title",
+                "start_sec",
+                "end_sec",
+                "hook_text",
+                "frame_ratio",
+                "subtitles",
+            )
             if (value := getattr(payload, field)) is not None
         }
         range_changed = (new_start, new_end) != (clip.start_sec, clip.end_sec)
-        if range_changed or "hook_text" in updates or "subtitles" in updates:
+        if (
+            range_changed
+            or "hook_text" in updates
+            or "frame_ratio" in updates
+            or "subtitles" in updates
+        ):
             updates["output_filename"] = None
         updated_clip = clip.model_copy(update=updates)
         project.clips[idx] = updated_clip
@@ -303,6 +316,9 @@ def _render_single_clip(
     tmp_output_path = settings.outputs_dir / f"{proj.id}_{clip.id}.part.mp4"
     with _segment_lock(f"out:{output_path.resolve()}"):
         try:
+            render_kwargs: dict[str, Any] = {}
+            if clip.frame_ratio != "16:9":
+                render_kwargs["frame_ratio"] = clip.frame_ratio
             render_streamer_short(
                 input_path=segment_path,
                 output_path=tmp_output_path,
@@ -310,6 +326,7 @@ def _render_single_clip(
                 cues=clip.subtitles,
                 ffmpeg_path=settings.ffmpeg_path,
                 prefer_nvenc=settings.nvenc_available,
+                **render_kwargs,
             )
             settings.outputs_dir.mkdir(parents=True, exist_ok=True)
             tmp_output_path.replace(output_path)

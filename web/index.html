@@ -118,13 +118,39 @@
 
       <!-- Center Stage: 9:16 Live Preview & Timeline Trim -->
       <section class="panel" aria-labelledby="previewHeading">
-        <div class="panel-head">
-          <h2 id="previewHeading" class="panel-title">9:16 Live Preview</h2>
-          <span id="activeClipDuration" class="clip-meta">0.0s</span>
+        <div class="panel-head preview-panel-head">
+          <h2 id="previewHeading" class="panel-title">Live Output Preview</h2>
+          <div class="preview-head-controls">
+            <div id="frameRatioGroup" class="frame-ratio-group" role="radiogroup" aria-label="Chon khung hinh video">
+              <button type="button" class="frame-ratio-btn is-active" data-frame-ratio="16:9" role="radio" aria-checked="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="3" y="6" width="18" height="12" rx="2" />
+                </svg>
+                <span>16:9</span>
+              </button>
+              <button type="button" class="frame-ratio-btn" data-frame-ratio="1:1" role="radio" aria-checked="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="5" y="5" width="14" height="14" rx="2" />
+                </svg>
+                <span>1:1</span>
+              </button>
+              <button type="button" class="frame-ratio-btn" data-frame-ratio="9:16" role="radio" aria-checked="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="7" y="3" width="10" height="18" rx="2" />
+                </svg>
+                <span>9:16</span>
+              </button>
+            </div>
+            <span id="activeClipDuration" class="clip-meta">0.0s</span>
+          </div>
         </div>
 
         <div class="preview-stage">
-          <div id="shortsPreview" class="shorts-frame">
+          <div id="shortsPreview" class="shorts-frame" data-frame="16:9">
+            <div class="preview-bg-layer" aria-hidden="true">
+              <img id="previewBgImg" class="preview-bg-img hidden" alt="" referrerpolicy="no-referrer" />
+            </div>
+
             <div class="hook-slot">
               <p id="liveHookOverlay" class="live-hook-overlay">Chon hoac nhap Hook text de xem truoc</p>
             </div>
@@ -206,7 +232,7 @@
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="hookTextInput">Hook Text (ngoai khung 16:9)</label>
+          <label id="hookTextLabel" class="field-label" for="hookTextInput">Hook Text (ngoai khung 16:9)</label>
           <textarea id="hookTextInput" class="textarea-control" placeholder="Nhap hook ngan gon, gay to mo..."></textarea>
         </div>
 

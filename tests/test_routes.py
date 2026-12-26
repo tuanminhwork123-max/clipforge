@@ -683,3 +683,22 @@ def test_patch_clip_clears_stale_output_filename(tmp_path: Path) -> None:
     assert hook_edit.json()["outputFilename"] is None
 
 
+def test_patch_clip_persists_frame_ratio_and_clears_stale_output(tmp_path: Path) -> None:
+    store = AppStore(tmp_path / "data")
+    proj = _make_project()
+    proj.clips[0] = proj.clips[0].model_copy(update={"output_filename": "proj-1_clip-1.mp4"})
+    store.create_project(proj)
+    settings = _make_settings(tmp_path)
+    app = create_app(store=store, settings=settings)
+    client = TestClient(app)
+
+    res = client.patch(
+        "/api/projects/proj-1/clips/clip-1",
+        json={"frameRatio": "1:1"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["frameRatio"] == "1:1"
+    assert body["outputFilename"] is None
+
+

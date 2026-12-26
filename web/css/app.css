@@ -457,7 +457,64 @@ input[type="checkbox"] {
   cursor: pointer;
 }
 
-/* 9:16 Live Preview Frame */
+/* 9:16 Output Preview Frame */
+.preview-panel-head {
+  flex-wrap: wrap;
+}
+
+.preview-head-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.frame-ratio-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  background-color: var(--input-bg);
+  border: 1px solid var(--color-border);
+}
+
+.frame-ratio-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-md) - 2px);
+  background-color: transparent;
+  color: var(--color-muted-foreground);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease;
+}
+
+.frame-ratio-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.frame-ratio-btn:hover {
+  color: var(--color-foreground);
+}
+
+.frame-ratio-btn.is-active {
+  background-color: rgba(236, 72, 153, 0.16);
+  border-color: var(--color-primary);
+  color: var(--color-foreground);
+}
+
+.frame-ratio-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+
 .preview-stage {
   display: flex;
   flex-direction: column;
@@ -477,19 +534,38 @@ input[type="checkbox"] {
   flex-direction: column;
   justify-content: space-between;
   padding: var(--space-4) var(--space-3);
-  background:
-    radial-gradient(circle at 50% 20%, rgba(236, 72, 153, 0.22), transparent 52%),
-    radial-gradient(circle at 50% 80%, rgba(37, 99, 235, 0.24), transparent 55%),
-    #090E1A;
+  background-color: #090E1A;
   box-shadow: 0 20px 40px rgba(0, 0, 0, 0.45);
 }
 
+.preview-bg-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(circle at 50% 25%, rgba(236, 72, 153, 0.16), transparent 55%),
+    radial-gradient(circle at 50% 78%, rgba(37, 99, 235, 0.18), transparent 55%),
+    #090E1A;
+}
+
+.preview-bg-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(26px) brightness(0.72) saturate(1.15);
+  transform: scale(1.22);
+}
+
 .hook-slot {
-  min-height: 76px;
+  position: relative;
+  z-index: 1;
+  min-height: 60px;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-2);
+  padding: var(--space-1) var(--space-2);
 }
 
 .live-hook-overlay {
@@ -508,6 +584,7 @@ input[type="checkbox"] {
 
 .player-slot {
   position: relative;
+  z-index: 1;
   width: 100%;
   aspect-ratio: 16 / 9;
   background-color: var(--black);
@@ -543,11 +620,63 @@ input[type="checkbox"] {
 }
 
 .sub-slot {
-  min-height: 72px;
+  position: relative;
+  z-index: 1;
+  min-height: 60px;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+}
+
+/* 16:9: lower Hook and higher Subtitles closer to the center 16:9 player */
+.shorts-frame[data-frame="16:9"] {
+  justify-content: center;
+  gap: 20px;
+}
+
+/* 1:1 square center-crop frame over blurred video backdrop */
+.shorts-frame[data-frame="1:1"] {
+  justify-content: space-between;
+}
+
+.shorts-frame[data-frame="1:1"] .player-slot {
+  aspect-ratio: 1 / 1;
+}
+
+.shorts-frame[data-frame="1:1"] .player-slot .yt-mount {
+  position: relative;
+  width: 177.78%;
+  left: -38.89%;
+  height: 100%;
+}
+
+/* 9:16 full vertical canvas */
+.shorts-frame[data-frame="9:16"] .preview-bg-layer {
+  display: none;
+}
+
+.shorts-frame[data-frame="9:16"] .player-slot {
+  position: absolute;
+  inset: 0;
+  aspect-ratio: auto;
+  border: none;
+  border-radius: 0;
+}
+
+.shorts-frame[data-frame="9:16"] .player-slot .yt-mount {
+  position: relative;
+  width: 316.05%;
+  left: -108.02%;
+  height: 100%;
+}
+
+.shorts-frame[data-frame="9:16"] .hook-slot,
+.shorts-frame[data-frame="9:16"] .sub-slot {
+  z-index: 2;
+  pointer-events: none;
+  padding-top: var(--space-3);
+  padding-bottom: var(--space-4);
 }
 
 .live-sub-preview {

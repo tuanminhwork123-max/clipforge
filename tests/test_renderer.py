@@ -288,3 +288,54 @@ def test_render_passes_utf8_encoding_kwargs_and_trims_long_stderr(tmp_path):
     assert msg.endswith("-TAIL_MARKER")
     assert "prefix-" not in msg
     assert len(msg.removeprefix("FFmpeg render failed: ")) <= 500
+
+
+def test_build_ffmpeg_command_supports_16_9_1_1_and_9_16_frame_ratios(tmp_path):
+    input_file = tmp_path / "segment.mp4"
+    input_file.write_bytes(b"fake-mp4")
+    cues = [_make_cue()]
+
+    captured: dict[str, dict[str, str]] = {}
+
+    for ratio in ("16:9", "1:1", "9:16"):
+        out_file = tmp_path / f"out_{ratio.replace(':', '_')}.mp4"
+        seen: dict[str, str] = {}
+
+        def fake_runner(cmd: list[str], **kwargs) -> CompletedProcess[str]:
+            fc = _get_flag_value(cmd, "-filter_complex")
+            seen["fc"] = fc
+            match_ass = [tok for tok in fc.split(",") if tok.startswith("ass='")]
+            if match_ass:
+                raw_path = match_ass[0][len("ass='") :].split("'", 1)[0].replace(r"\:", ":")
+                seen["ass"] = Path(raw_path).read_text(encoding="utf-8-sig")
+            return CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+        render_streamer_short(
+            input_path=input_file,
+            output_path=out_file,
+            hook_text="Clip highlight test",
+            cues=cues,
+            ffmpeg_path="ffmpeg",
+            prefer_nvenc=False,
+            frame_ratio=ratio,
+            runner=fake_runner,
+        )
+        captured[ratio] = seen
+
+    # 16:9 keeps blurred video-frame background with lower hook & higher subtitles
+    assert "[0:v]split=2[bg][fg];" in captured["16:9"]["fc"]
+    assert "[fg]scale=1080:-2:force_original_aspect_ratio=decrease[fg_scaled]" in captured["16:9"]["fc"]
+    assert ":y=460-text_h/2:" in captured["16:9"]["fc"]
+    assert ",380," in captured["16:9"]["ass"]
+
+    # 1:1 center-crops square video onto blurred video-frame background
+    assert "[0:v]split=2[bg][fg];" in captured["1:1"]["fc"]
+    assert "crop='min(iw,ih)':'min(iw,ih)',scale=1080:1080[fg_scaled]" in captured["1:1"]["fc"]
+    assert ":y=240-text_h/2:" in captured["1:1"]["fc"]
+    assert ",230," in captured["1:1"]["ass"]
+
+    # 9:16 fills the entire vertical canvas without background split
+    assert "[bg_blur]" not in captured["9:16"]["fc"]
+    assert "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920[base]" in captured["9:16"]["fc"]
+    assert ":y=260-text_h/2:" in captured["9:16"]["fc"]
+    assert ",320," in captured["9:16"]["ass"]

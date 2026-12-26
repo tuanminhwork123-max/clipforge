@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import html
 import json
 import math
+import os
 from pathlib import Path
 import re
 from typing import Any, Callable
@@ -304,6 +305,20 @@ def fetch_video_context(
     )
 
 
+def _ensure_ffmpeg_in_path(ffmpeg_path: str | None) -> str | None:
+    """Ensure portable ffmpeg directory is on PATH because yt-dlp's FFmpegFD.available() checks PATH."""
+    if not ffmpeg_path or not str(ffmpeg_path).strip():
+        return None
+    bin_dir = str(Path(ffmpeg_path).parent)
+    if not bin_dir:
+        return None
+    current_path = os.environ.get("PATH", "")
+    entries = [p for p in current_path.split(os.pathsep) if p]
+    if not any(os.path.normcase(p) == os.path.normcase(bin_dir) for p in entries):
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{current_path}" if current_path else bin_dir
+    return bin_dir
+
+
 def download_clip_segment(
     url: str,
     start_sec: float,
@@ -347,8 +362,9 @@ def download_clip_segment(
         "download_ranges": download_range_func(None, [(start_sec, end_sec)]),
         "force_keyframes_at_cuts": True,
     }
-    if ffmpeg_path:
-        ydl_opts["ffmpeg_location"] = str(Path(ffmpeg_path).parent)
+    bin_dir = _ensure_ffmpeg_in_path(ffmpeg_path)
+    if bin_dir:
+        ydl_opts["ffmpeg_location"] = bin_dir
     _apply_cookie_opts(
         ydl_opts,
         cookies_file=cookies_file,

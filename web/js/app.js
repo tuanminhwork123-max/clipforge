@@ -15,6 +15,7 @@ const GEMINI_STORAGE_KEY = "clipforge.geminiApiKey";
 const state = {
   project: null,
   selectedClipId: null,
+  frameRatio: "16:9",
   batchIds: new Set(),
   toastTimer: null,
 };
@@ -37,6 +38,10 @@ const el = {
   batchProgressBar: document.getElementById("batchProgressBar"),
   batchOutputLinks: document.getElementById("batchOutputLinks"),
   activeClipDuration: document.getElementById("activeClipDuration"),
+  shortsPreview: document.getElementById("shortsPreview"),
+  previewBgImg: document.getElementById("previewBgImg"),
+  frameRatioGroup: document.getElementById("frameRatioGroup"),
+  hookTextLabel: document.getElementById("hookTextLabel"),
   liveHookOverlay: document.getElementById("liveHookOverlay"),
   liveSubPreview: document.getElementById("liveSubPreview"),
   heatmapStrip: document.getElementById("heatmapStrip"),
@@ -97,6 +102,60 @@ function syncHookPreview() {
   el.liveHookOverlay.textContent = text || "Chon hoac nhap Hook text de xem truoc";
 }
 
+function syncFrameRatioUI(ratio = "16:9") {
+  const normalized = ["16:9", "1:1", "9:16"].includes(ratio) ? ratio : "16:9";
+  state.frameRatio = normalized;
+  if (el.shortsPreview) {
+    el.shortsPreview.dataset.frame = normalized;
+  }
+  if (el.frameRatioGroup) {
+    el.frameRatioGroup.querySelectorAll("[data-frame-ratio]").forEach((btn) => {
+      const active = btn.dataset.frameRatio === normalized;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+  }
+  if (el.hookTextLabel) {
+    el.hookTextLabel.textContent =
+      normalized === "9:16"
+        ? "Hook Text (tren cung khung 9:16)"
+        : `Hook Text (ngoai khung ${normalized})`;
+  }
+}
+
+function updatePreviewBackground(videoId) {
+  if (!el.previewBgImg) return;
+  if (!videoId) {
+    el.previewBgImg.classList.add("hidden");
+    el.previewBgImg.removeAttribute("src");
+    return;
+  }
+
+  const encodedId = encodeURIComponent(videoId);
+  const hqUrl = `https://i.ytimg.com/vi/${encodedId}/hqdefault.jpg`;
+  el.previewBgImg.dataset.fallbackApplied = "0";
+  el.previewBgImg.onerror = () => {
+    if (el.previewBgImg.dataset.fallbackApplied !== "1") {
+      el.previewBgImg.dataset.fallbackApplied = "1";
+      el.previewBgImg.src = hqUrl;
+    } else {
+      el.previewBgImg.classList.add("hidden");
+    }
+  };
+  el.previewBgImg.onload = () => {
+    if (
+      el.previewBgImg.naturalWidth <= 120 &&
+      el.previewBgImg.dataset.fallbackApplied !== "1"
+    ) {
+      el.previewBgImg.dataset.fallbackApplied = "1";
+      el.previewBgImg.src = hqUrl;
+      return;
+    }
+    el.previewBgImg.classList.remove("hidden");
+  };
+  el.previewBgImg.src = `https://i.ytimg.com/vi/${encodedId}/maxresdefault.jpg`;
+}
+
 function renderActiveClip() {
   const clip = getSelectedClip();
   const hasProject = Boolean(state.project);
@@ -151,6 +210,7 @@ function renderActiveClip() {
       onUpdatePreview: (t) => { el.liveSubPreview.textContent = t; },
     });
     renderOutputLinks(el.singleOutputLinks, []);
+    syncFrameRatioUI(state.frameRatio);
     syncHookPreview();
     updateDurationBadge();
     return;
@@ -160,6 +220,7 @@ function renderActiveClip() {
   el.hookTextInput.value = clip.hookText || "";
   el.startSecInput.value = String(clip.startSec ?? 0);
   el.endSecInput.value = String(clip.endSec ?? 60);
+  syncFrameRatioUI(clip.frameRatio || "16:9");
   syncHookPreview();
   updateDurationBadge();
 
@@ -196,6 +257,7 @@ async function loadProject(project) {
   state.project = project;
   state.batchIds = new Set();
   state.selectedClipId = project.clips?.[0]?.id || null;
+  updatePreviewBackground(project.videoId);
   renderActiveClip();
   if (project.videoId) {
     const firstStart = project.clips?.[0]?.startSec || 0;
@@ -254,6 +316,7 @@ async function saveActiveClipChanges(silent = false) {
     startSec,
     endSec,
     hookText: el.hookTextInput.value.trim(),
+    frameRatio: clip.frameRatio || state.frameRatio || "16:9",
     subtitles,
   });
 
@@ -340,6 +403,7 @@ el.addManualClipBtn.addEventListener("click", async () => {
       startSec,
       endSec: Math.max(startSec + 1, endSec),
       hookText: "",
+      frameRatio: state.frameRatio || "16:9",
     });
     state.project.clips.push(clip);
     await selectClip(clip.id);
@@ -350,6 +414,21 @@ el.addManualClipBtn.addEventListener("click", async () => {
 });
 
 el.hookTextInput.addEventListener("input", syncHookPreview);
+if (el.frameRatioGroup) {
+  el.frameRatioGroup.querySelectorAll("[data-frame-ratio]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextRatio = btn.dataset.frameRatio || "16:9";
+      const activeClip = getSelectedClip();
+      if (activeClip) {
+        activeClip.frameRatio = nextRatio;
+      }
+      syncFrameRatioUI(nextRatio);
+      if (activeClip && state.project) {
+        saveActiveClipChanges(true).catch((err) => showToast(err.message, true));
+      }
+    });
+  });
+}
 el.startSecInput.addEventListener("input", updateDurationBadge);
 el.endSecInput.addEventListener("input", updateDurationBadge);
 

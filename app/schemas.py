@@ -60,6 +60,9 @@ class HeatmapPoint(CamelModel):
     value: float
 
 
+FrameRatio = Literal["16:9", "1:1", "9:16"]
+
+
 class Clip(CamelModel):
     id: str
     title: str
@@ -69,6 +72,7 @@ class Clip(CamelModel):
     reason: str = ""
     hook_options: list[str] = Field(default_factory=list)
     hook_text: str = ""
+    frame_ratio: FrameRatio = "16:9"
     subtitles: list[SubtitleCue] = Field(default_factory=list)
     output_filename: str | None = None
 
@@ -128,6 +132,7 @@ class CreateClipRequest(CamelModel):
     start_sec: float = Field(ge=0)
     end_sec: float = Field(gt=0)
     hook_text: str | None = None
+    frame_ratio: FrameRatio | None = None
 
     @model_validator(mode="after")
     def _validate_range(self) -> CreateClipRequest:
@@ -141,6 +146,7 @@ class UpdateClipRequest(CamelModel):
     start_sec: float | None = Field(default=None, ge=0)
     end_sec: float | None = Field(default=None, gt=0)
     hook_text: str | None = None
+    frame_ratio: FrameRatio | None = None
     subtitles: list[SubtitleCue] | None = None
 
     @model_validator(mode="after")
