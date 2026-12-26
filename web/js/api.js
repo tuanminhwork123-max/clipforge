@@ -78,12 +78,17 @@ export const api = {
     }),
   getJob: (jobId) => requestJson(`/api/jobs/${encodeURIComponent(jobId)}`),
   getSocialAccounts: () => requestJson("/api/social/accounts"),
-  connectSocialAccount: (platform) =>
+  connectSocialAccount: (platform, label = "") =>
     requestJson(`/api/social/${encodeURIComponent(platform)}/connect`, {
       method: "POST",
+      body: label && label.trim() ? { label: label.trim() } : undefined,
     }),
   disconnectSocialAccount: (platform) =>
     requestJson(`/api/social/${encodeURIComponent(platform)}/disconnect`, {
+      method: "DELETE",
+    }),
+  disconnectSocialAccountById: (accountId) =>
+    requestJson(`/api/social/accounts/${encodeURIComponent(accountId)}`, {
       method: "DELETE",
     }),
   publishClip: (projectId, clipId, payload) =>

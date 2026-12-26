@@ -103,20 +103,46 @@ class SocialTokenStore:
         self.tokens_path = secrets_dir / "social_tokens.json"
         self._state_ttl_sec = state_ttl_sec
         self._lock = threading.RLock()
-        self._states: dict[str, tuple[SocialPlatform, str, float]] = {}
+        self._states: dict[str, tuple[SocialPlatform, str, str | None, float]] = {}
 
-    def _read_all(self) -> dict[str, dict[str, Any]]:
+    @staticmethod
+    def _normalize_store_data(raw: dict[str, Any]) -> dict[str, Any]:
+        """Migrate legacy v1 flat {platform: token_data} dicts softly into v2 accounts."""
+        if raw.get("schemaVersion") == 2 and isinstance(raw.get("accounts"), dict):
+            accounts = {
+                str(aid): dict(entry)
+                for aid, entry in raw["accounts"].items()
+                if isinstance(entry, dict) and entry
+            }
+            return {"schemaVersion": 2, "accounts": accounts}
+
+        accounts: dict[str, dict[str, Any]] = {}
+        for platform in SOCIAL_PLATFORMS:
+            legacy_entry = raw.get(platform)
+            if isinstance(legacy_entry, dict) and legacy_entry:
+                aid = f"{platform}_legacy"
+                migrated = dict(legacy_entry)
+                migrated.setdefault("account_id", aid)
+                migrated.setdefault("platform", platform)
+                accounts[aid] = migrated
+        return {"schemaVersion": 2, "accounts": accounts}
+
+    def _read_all(self) -> dict[str, Any]:
         if not self.tokens_path.is_file():
-            return {}
+            return {"schemaVersion": 2, "accounts": {}}
         raw = json.loads(self.tokens_path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
-            return {}
+            return {"schemaVersion": 2, "accounts": {}}
         if raw.get("enc") == "dpapi" and isinstance(raw.get("data"), str):
             ciphertext = base64.b64decode(raw["data"].encode("ascii"))
             plaintext = _dpapi_unprotect(ciphertext)
             decoded = json.loads(plaintext.decode("utf-8"))
-            return decoded if isinstance(decoded, dict) else {}
-        return raw
+            return (
+                self._normalize_store_data(decoded)
+                if isinstance(decoded, dict)
+                else {"schemaVersion": 2, "accounts": {}}
+            )
+        return self._normalize_store_data(raw)
 
     def _write_all_atomic(self, data: dict[str, dict[str, Any]]) -> None:
         self.secrets_dir.mkdir(parents=True, exist_ok=True)
@@ -151,31 +177,78 @@ class SocialTokenStore:
                 os.unlink(tmp_path)
             raise
 
+    def save_account(
+        self,
+        platform: SocialPlatform,
+        token_data: dict[str, Any],
+        *,
+        label: str | None = None,
+        account_id: str | None = None,
+    ) -> str:
+        with self._lock:
+            data = self._read_all()
+            accounts: dict[str, dict[str, Any]] = data["accounts"]
+            aid = account_id or f"{platform}_{secrets.token_hex(4)}"
+            entry = dict(token_data)
+            entry["account_id"] = aid
+            entry["platform"] = platform
+            clean_label = label.strip() if isinstance(label, str) and label.strip() else None
+            if clean_label:
+                entry["label"] = clean_label
+            accounts[aid] = entry
+            self._write_all_atomic(data)
+            return aid
+
+    def get_account(self, account_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            entry = self._read_all()["accounts"].get(account_id)
+            return dict(entry) if isinstance(entry, dict) else None
+
+    def delete_account(self, account_id: str) -> bool:
+        with self._lock:
+            data = self._read_all()
+            accounts = data["accounts"]
+            if account_id not in accounts:
+                return False
+            del accounts[account_id]
+            self._write_all_atomic(data)
+            return True
+
     def save_tokens(
         self, platform: SocialPlatform, token_data: dict[str, Any]
     ) -> None:
-        with self._lock:
-            data = self._read_all()
-            data[platform] = dict(token_data)
-            self._write_all_atomic(data)
+        self.save_account(platform, token_data, account_id=f"{platform}_legacy")
 
     def get_tokens(self, platform: SocialPlatform) -> dict[str, Any] | None:
         with self._lock:
-            entry = self._read_all().get(platform)
-            return dict(entry) if isinstance(entry, dict) else None
+            accounts = self._read_all()["accounts"]
+            legacy_id = f"{platform}_legacy"
+            if legacy_id in accounts and isinstance(accounts[legacy_id], dict):
+                return dict(accounts[legacy_id])
+            for entry in accounts.values():
+                if isinstance(entry, dict) and entry.get("platform") == platform:
+                    return dict(entry)
+            return None
 
     def delete_tokens(self, platform: SocialPlatform) -> None:
         with self._lock:
             data = self._read_all()
-            if platform in data:
-                del data[platform]
+            accounts = data["accounts"]
+            to_delete = [
+                aid
+                for aid, entry in accounts.items()
+                if isinstance(entry, dict) and entry.get("platform") == platform
+            ]
+            if to_delete:
+                for aid in to_delete:
+                    del accounts[aid]
                 self._write_all_atomic(data)
 
     def list_statuses(
         self, publishers: dict[SocialPlatform, SocialPublisher]
     ) -> list[SocialAccountStatus]:
         with self._lock:
-            data = self._read_all()
+            accounts = self._read_all()["accounts"]
             statuses: list[SocialAccountStatus] = []
             for platform in SOCIAL_PLATFORMS:
                 pub = publishers.get(platform)
@@ -188,40 +261,66 @@ class SocialTokenStore:
                         notes="",
                     )
                 )
-                entry = data.get(platform)
-                connected = isinstance(entry, dict) and bool(entry)
-                account_name = (
-                    (entry.get("account_name") or entry.get("accountName"))
-                    if connected
-                    else None
-                )
-                expires_at = (
-                    (entry.get("expires_at") or entry.get("expiresAt"))
-                    if connected
-                    else None
-                )
-                statuses.append(
-                    SocialAccountStatus(
-                        platform=platform,
-                        connected=connected,
-                        account_name=str(account_name) if account_name else None,
-                        expires_at=str(expires_at) if expires_at else None,
-                        capabilities=caps,
+                matched = [
+                    (aid, entry)
+                    for aid, entry in accounts.items()
+                    if isinstance(entry, dict) and entry.get("platform") == platform
+                ]
+                if not matched:
+                    statuses.append(
+                        SocialAccountStatus(
+                            account_id=None,
+                            platform=platform,
+                            connected=False,
+                            account_name=None,
+                            label=None,
+                            expires_at=None,
+                            capabilities=caps,
+                        )
                     )
-                )
+                    continue
+
+                for aid, entry in matched:
+                    account_name = entry.get("account_name") or entry.get("accountName")
+                    expires_at = entry.get("expires_at") or entry.get("expiresAt")
+                    label = entry.get("label")
+                    statuses.append(
+                        SocialAccountStatus(
+                            account_id=aid,
+                            platform=platform,
+                            connected=True,
+                            account_name=str(account_name) if account_name else None,
+                            label=str(label) if label else None,
+                            expires_at=str(expires_at) if expires_at else None,
+                            capabilities=caps,
+                        )
+                    )
             return statuses
 
-    def issue_state(self, platform: SocialPlatform, redirect_uri: str) -> str:
+    def issue_state(
+        self,
+        platform: SocialPlatform,
+        redirect_uri: str,
+        label: str | None = None,
+    ) -> str:
         with self._lock:
             now = time.monotonic()
-            expired = [k for k, (_, _, exp) in self._states.items() if exp < now]
+            expired = [k for k, (_, _, _, exp) in self._states.items() if exp < now]
             for key in expired:
                 del self._states[key]
             state = secrets.token_urlsafe(24)
-            self._states[state] = (platform, redirect_uri, now + self._state_ttl_sec)
+            clean_label = label.strip() if isinstance(label, str) and label.strip() else None
+            self._states[state] = (
+                platform,
+                redirect_uri,
+                clean_label,
+                now + self._state_ttl_sec,
+            )
             return state
 
-    def consume_state(self, state: str | None, platform: SocialPlatform) -> str:
+    def consume_state_with_meta(
+        self, state: str | None, platform: SocialPlatform
+    ) -> tuple[str, str | None]:
         with self._lock:
             if not state:
                 raise AppError(400, "INVALID_OAUTH_STATE", "Missing OAuth state.")
@@ -230,11 +329,15 @@ class SocialTokenStore:
                 raise AppError(
                     400, "INVALID_OAUTH_STATE", "Invalid or already-used OAuth state."
                 )
-            stored_platform, redirect_uri, expires_at = entry
+            stored_platform, redirect_uri, label, expires_at = entry
             if stored_platform != platform:
                 raise AppError(
                     400, "INVALID_OAUTH_STATE", "OAuth state does not match platform."
                 )
             if time.monotonic() > expires_at:
                 raise AppError(400, "INVALID_OAUTH_STATE", "OAuth state has expired.")
-            return redirect_uri
+            return redirect_uri, label
+
+    def consume_state(self, state: str | None, platform: SocialPlatform) -> str:
+        redirect_uri, _ = self.consume_state_with_meta(state, platform)
+        return redirect_uri

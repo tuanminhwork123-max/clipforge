@@ -180,10 +180,13 @@ export function initSocialUI({ showToast }) {
   }
 
   function updateConnectedBadge() {
-    const total = state.accounts.length || 4;
-    const connected = state.accounts.filter((a) => a.connected).length;
-    el.socialConnectedBadge.textContent = `${connected}/${total}`;
-    el.socialConnectedBadge.classList.toggle("is-active", connected > 0);
+    const connected = state.accounts.filter((a) => a.connected);
+    const platformsConnected = new Set(connected.map((a) => a.platform)).size;
+    el.socialConnectedBadge.textContent =
+      connected.length > platformsConnected
+        ? `${connected.length}`
+        : `${platformsConnected}/4`;
+    el.socialConnectedBadge.classList.toggle("is-active", connected.length > 0);
   }
 
   function renderAccountsList() {
@@ -196,48 +199,93 @@ export function initSocialUI({ showToast }) {
       return;
     }
 
+    const byPlatform = new Map();
     for (const acct of state.accounts) {
+      if (!byPlatform.has(acct.platform)) byPlatform.set(acct.platform, []);
+      byPlatform.get(acct.platform).push(acct);
+    }
+
+    for (const [platform, entries] of byPlatform.entries()) {
+      const connectedEntries = entries.filter((a) => a.connected && a.accountId);
+      const caps = entries[0]?.capabilities || {};
+
       const li = document.createElement("li");
-      li.className = `social-account-card${acct.connected ? " is-connected" : ""}`;
+      li.className = `social-account-card${connectedEntries.length ? " is-connected" : ""}`;
 
       const top = document.createElement("div");
       top.className = "social-account-head";
 
       const identity = document.createElement("div");
       identity.className = "social-identity";
-      identity.appendChild(createPlatformIcon(acct.platform));
+      identity.appendChild(createPlatformIcon(platform));
 
       const nameWrap = document.createElement("div");
       nameWrap.className = "social-name-wrap";
-      const label = document.createElement("span");
-      label.className = "social-platform-name";
-      label.textContent = PLATFORM_LABELS[acct.platform] || acct.platform;
+      const platLabel = document.createElement("span");
+      platLabel.className = "social-platform-name";
+      platLabel.textContent = PLATFORM_LABELS[platform] || platform;
       const status = document.createElement("span");
-      status.className = `status-badge ${acct.connected ? "is-connected" : "is-disconnected"}`;
-      status.textContent = acct.connected
-        ? `Connected: ${acct.accountName || "Active"}`
+      status.className = `status-badge ${connectedEntries.length ? "is-connected" : "is-disconnected"}`;
+      status.textContent = connectedEntries.length
+        ? `${connectedEntries.length} account connected`
         : "Not Connected";
-      nameWrap.append(label, status);
+      nameWrap.append(platLabel, status);
       identity.appendChild(nameWrap);
 
-      const actionBtn = document.createElement("button");
-      actionBtn.type = "button";
-      actionBtn.className = acct.connected ? "btn btn-danger btn-sm" : "btn btn-primary btn-sm";
-      actionBtn.textContent = acct.connected ? "Disconnect" : "Connect";
-      actionBtn.addEventListener("click", () => {
-        if (acct.connected) {
-          handleDisconnect(acct.platform, actionBtn);
-        } else {
-          handleConnect(acct.platform, actionBtn);
-        }
+      const addControls = document.createElement("div");
+      addControls.className = "social-add-controls";
+
+      const labelInput = document.createElement("input");
+      labelInput.type = "text";
+      labelInput.className = "input-control social-label-input";
+      labelInput.placeholder = "Nhan (tuy chon)";
+      labelInput.setAttribute("aria-label", `Nhan cho tai khoan ${PLATFORM_LABELS[platform] || platform}`);
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "btn btn-primary btn-sm";
+      addBtn.textContent = "+ Add Account";
+      addBtn.addEventListener("click", () => {
+        handleConnect(platform, addBtn, labelInput.value);
       });
 
-      top.append(identity, actionBtn);
+      addControls.append(labelInput, addBtn);
+      top.append(identity, addControls);
       li.appendChild(top);
+
+      if (connectedEntries.length) {
+        const subList = document.createElement("ul");
+        subList.className = "social-subaccounts-list";
+        for (const acct of connectedEntries) {
+          const row = document.createElement("li");
+          row.className = "social-subaccount-row";
+
+          const info = document.createElement("div");
+          info.className = "social-subaccount-info";
+          const acctName = document.createElement("span");
+          acctName.className = "social-subaccount-name";
+          acctName.textContent = acct.accountName || acct.accountId;
+          info.appendChild(acctName);
+          if (acct.label) {
+            info.appendChild(createCapabilityBadge(acct.label, "info"));
+          }
+
+          const discBtn = document.createElement("button");
+          discBtn.type = "button";
+          discBtn.className = "btn btn-danger btn-sm";
+          discBtn.textContent = "Disconnect";
+          discBtn.addEventListener("click", () => {
+            handleDisconnectAccount(acct.accountId, platform, acct.accountName || acct.accountId, discBtn);
+          });
+
+          row.append(info, discBtn);
+          subList.appendChild(row);
+        }
+        li.appendChild(subList);
+      }
 
       const capsRow = document.createElement("div");
       capsRow.className = "social-caps-row";
-      const caps = acct.capabilities || {};
       capsRow.appendChild(
         createCapabilityBadge(
           caps.supportsDirectPublic ? "Direct Public" : "Private / Sandbox Only",
@@ -262,23 +310,21 @@ export function initSocialUI({ showToast }) {
 
   function renderPublishPlatformOptions() {
     el.publishPlatformsGroup.replaceChildren();
-    let connectedCount = 0;
+    const connectedAccounts = state.accounts.filter((a) => a.connected && a.accountId);
 
     for (const acct of state.accounts) {
-      if (acct.connected) connectedCount += 1;
-
+      if (!acct.connected || !acct.accountId) continue;
       const row = document.createElement("label");
-      row.className = `publish-platform-option${acct.connected ? "" : " is-disabled"}`;
+      row.className = "publish-platform-option";
 
       const left = document.createElement("div");
       left.className = "publish-platform-left";
 
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
-      checkbox.name = "platforms";
-      checkbox.value = acct.platform;
-      checkbox.disabled = !acct.connected;
-      checkbox.checked = acct.connected;
+      checkbox.name = "accountIds";
+      checkbox.value = acct.accountId;
+      checkbox.checked = true;
 
       left.append(checkbox, createPlatformIcon(acct.platform));
 
@@ -286,13 +332,14 @@ export function initSocialUI({ showToast }) {
       textWrap.className = "publish-platform-text";
       const nameSpan = document.createElement("span");
       nameSpan.className = "social-platform-name";
-      nameSpan.textContent = PLATFORM_LABELS[acct.platform] || acct.platform;
+      const baseTitle = PLATFORM_LABELS[acct.platform] || acct.platform;
+      nameSpan.textContent = acct.label
+        ? `${baseTitle} — ${acct.label}`
+        : baseTitle;
 
       const subSpan = document.createElement("span");
       subSpan.className = "clip-meta";
-      if (!acct.connected) {
-        subSpan.textContent = "Not connected";
-      } else if (acct.capabilities && !acct.capabilities.supportsDirectPublic) {
+      if (acct.capabilities && !acct.capabilities.supportsDirectPublic) {
         subSpan.textContent = `${acct.accountName || "Connected"} - ${acct.capabilities.notes || "Private/Draft only"}`;
       } else {
         subSpan.textContent = acct.accountName || "Connected";
@@ -304,7 +351,7 @@ export function initSocialUI({ showToast }) {
       el.publishPlatformsGroup.appendChild(row);
     }
 
-    if (connectedCount === 0) {
+    if (connectedAccounts.length === 0) {
       const promptBox = document.createElement("div");
       promptBox.className = "publish-empty-connect";
       const msg = document.createElement("span");
@@ -323,11 +370,12 @@ export function initSocialUI({ showToast }) {
     }
   }
 
-  function renderPublishResults(platformsMap) {
+  function renderPublishResults(resultsMap) {
     el.publishResultsList.replaceChildren();
-    if (!platformsMap || typeof platformsMap !== "object") return;
+    if (!resultsMap || typeof resultsMap !== "object") return;
 
-    for (const [platform, outcome] of Object.entries(platformsMap)) {
+    for (const [key, outcome] of Object.entries(resultsMap)) {
+      const platform = outcome?.platform || key;
       const succeeded = outcome?.status === "SUCCEEDED";
       const li = document.createElement("li");
       li.className = `publish-result-row ${succeeded ? "is-succeeded" : "is-failed"}`;
@@ -340,7 +388,9 @@ export function initSocialUI({ showToast }) {
       titleWrap.appendChild(createPlatformIcon(platform));
       const label = document.createElement("span");
       label.className = "social-platform-name";
-      label.textContent = PLATFORM_LABELS[platform] || platform;
+      const baseTitle = PLATFORM_LABELS[platform] || platform;
+      const subName = outcome?.label || outcome?.accountName;
+      label.textContent = subName ? `${baseTitle} (${subName})` : baseTitle;
       titleWrap.appendChild(label);
 
       const badge = document.createElement("span");
@@ -398,10 +448,10 @@ export function initSocialUI({ showToast }) {
     state.oauthPopup = null;
   }
 
-  async function handleConnect(platform, btn) {
+  async function handleConnect(platform, btn, label = "") {
     btn.disabled = true;
     try {
-      const { authUrl } = await api.connectSocialAccount(platform);
+      const { authUrl } = await api.connectSocialAccount(platform, label);
       if (!isSafeHttpUrl(authUrl)) {
         throw new Error("Invalid OAuth URL returned by server.");
       }
@@ -429,12 +479,12 @@ export function initSocialUI({ showToast }) {
     }
   }
 
-  async function handleDisconnect(platform, btn) {
+  async function handleDisconnectAccount(accountId, platform, displayName, btn) {
     btn.disabled = true;
     try {
-      await api.disconnectSocialAccount(platform);
+      await api.disconnectSocialAccountById(accountId);
       await refreshAccounts();
-      showToast(`Da ngat ket noi ${PLATFORM_LABELS[platform] || platform}.`);
+      showToast(`Da ngat ket noi ${PLATFORM_LABELS[platform] || platform} (${displayName}).`);
     } catch (err) {
       showToast(err.message, true);
     } finally {
@@ -565,12 +615,12 @@ export function initSocialUI({ showToast }) {
     e.preventDefault();
     if (!state.activeProject || !state.activeClip) return;
 
-    const checkedPlatforms = Array.from(
-      el.publishPlatformsGroup.querySelectorAll('input[name="platforms"]:checked')
+    const checkedAccountIds = Array.from(
+      el.publishPlatformsGroup.querySelectorAll('input[name="accountIds"]:checked')
     ).map((cb) => cb.value);
 
-    if (!checkedPlatforms.length) {
-      showToast("Chon it nhat 1 nen tang da ket noi de dang.", true);
+    if (!checkedAccountIds.length) {
+      showToast("Chon it nhat 1 tai khoan da ket noi de dang.", true);
       return;
     }
 
@@ -598,7 +648,7 @@ export function initSocialUI({ showToast }) {
         state.activeProject.id,
         state.activeClip.id,
         {
-          platforms: checkedPlatforms,
+          accountIds: checkedAccountIds,
           title,
           description,
           privacy,
@@ -614,7 +664,7 @@ export function initSocialUI({ showToast }) {
         );
       });
 
-      const results = doneJob?.result?.platforms || {};
+      const results = doneJob?.result?.accounts || doneJob?.result?.platforms || {};
       if (isModalActive()) {
         renderPublishResults(results);
         setPublishProgress(true, 100, "Publish job completed.");

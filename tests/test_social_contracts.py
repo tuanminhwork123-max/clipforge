@@ -599,3 +599,103 @@ def test_dpapi_token_encryption_strict_redirect_and_oauth_callback_error_html(
     assert "No linked &lt;Instagram&gt; Business Account" in cb.text
     assert "clipforge:oauth-error" in cb.text
 
+
+def test_multi_account_migration_add_delete_and_publish_by_account_ids(
+    tmp_path: Path,
+) -> None:
+    store = AppStore(tmp_path / "data")
+    settings = _make_settings(tmp_path)
+    settings.ensure_dirs()
+    out_name = "proj-multi_clip-1.mp4"
+    (settings.outputs_dir / out_name).write_bytes(b"mp4-bytes")
+    store.create_project(_make_project("proj-multi", "clip-1", output_filename=out_name))
+
+    # Pre-seed legacy v1 flat social_tokens.json before SocialTokenStore reads it
+    settings.secrets_dir.mkdir(parents=True, exist_ok=True)
+    legacy_path = settings.secrets_dir / "social_tokens.json"
+    legacy_path.write_text(
+        '{"youtube": {"access_token": "legacy-yt-secret", "refresh_token": "legacy-ref", "account_name": "Main YT"}}',
+        encoding="utf-8",
+    )
+
+    token_store = SocialTokenStore(settings.secrets_dir)
+
+    class MultiAccountYTPublisher(FakePublisher):
+        def exchange_code(self, code: str, redirect_uri: str) -> dict[str, Any]:
+            return {
+                "access_token": f"tok-{code}",
+                "refresh_token": f"ref-{code}",
+                "account_name": "Second YT Channel",
+            }
+
+        def publish(
+            self, token_data: dict[str, Any], payload: PublishPayload
+        ) -> PublishOutcome:
+            if token_data.get("access_token") == "tok-fail_code":
+                raise RuntimeError("Quota exceeded on second channel")
+            return PublishOutcome(
+                status="SUCCEEDED",
+                post_id=f"post-{token_data.get('account_name')}",
+                post_url="https://youtube.com/shorts/multi1",
+            )
+
+    app = create_app(
+        store=store,
+        settings=settings,
+        token_store=token_store,
+        publishers=_make_publishers(youtube=MultiAccountYTPublisher("youtube")),
+    )
+    client = TestClient(app)
+
+    # 1. Soft migration preserves legacy YT account with accountId and omits secrets
+    accts1 = client.get("/api/social/accounts").json()["accounts"]
+    yt1 = [a for a in accts1 if a["platform"] == "youtube" and a["connected"]]
+    assert len(yt1) == 1
+    assert yt1[0]["accountId"]
+    assert yt1[0]["accountName"] == "Main YT"
+    assert "legacy-yt-secret" not in str(accts1)
+
+    # 2. Connect a 2nd YouTube account with optional label without overwriting 1st
+    c2 = client.post(
+        "/api/social/youtube/connect",
+        json={"label": "Shorts Channel"},
+    )
+    assert c2.status_code == 200
+    cb2 = client.get(
+        f"/api/social/youtube/callback?code=fail_code&state={c2.json()['state']}"
+    )
+    assert cb2.status_code == 200
+    assert "clipforge:oauth-complete" in cb2.text
+
+    accts2 = client.get("/api/social/accounts").json()["accounts"]
+    yt2 = [a for a in accts2 if a["platform"] == "youtube" and a["connected"]]
+    assert len(yt2) == 2
+    ids = {a["accountId"]: a for a in yt2}
+    assert len(ids) == 2
+    second_acct = next(a for a in yt2 if a["label"] == "Shorts Channel")
+    first_acct = next(a for a in yt2 if a["accountId"] != second_acct["accountId"])
+
+    # 3. Publish targeting both accountIds isolates failure on second_acct
+    pub_res = client.post(
+        "/api/projects/proj-multi/clips/clip-1/publish",
+        json={
+            "accountIds": [first_acct["accountId"], second_acct["accountId"]],
+            "title": "Dual Channel Drop",
+            "description": "",
+            "privacy": "PRIVATE",
+        },
+    )
+    assert pub_res.status_code == 202
+    job = client.get(f"/api/jobs/{pub_res.json()['jobId']}").json()
+    assert job["status"] == "COMPLETED"
+    assert job["result"]["accounts"][first_acct["accountId"]]["status"] == "SUCCEEDED"
+    assert job["result"]["accounts"][second_acct["accountId"]]["status"] == "FAILED"
+    assert "Quota exceeded" in job["result"]["accounts"][second_acct["accountId"]]["error"]
+
+    # 4. Delete only 1st account by accountId; 2nd account stays connected
+    del_res = client.delete(f"/api/social/accounts/{first_acct['accountId']}")
+    assert del_res.status_code == 204
+    accts3 = client.get("/api/social/accounts").json()["accounts"]
+    yt3 = [a for a in accts3 if a["platform"] == "youtube" and a["connected"]]
+    assert [a["accountId"] for a in yt3] == [second_acct["accountId"]]
+

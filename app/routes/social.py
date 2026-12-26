@@ -133,7 +133,8 @@ def connect_social_account(
     else:
         redirect_uri = f"{settings.oauth_base_url.rstrip('/')}/api/social/{platform}/callback"
 
-    state = token_store.issue_state(platform, redirect_uri)
+    label = payload.label if payload is not None else None
+    state = token_store.issue_state(platform, redirect_uri, label=label)
     auth_url = publisher.build_auth_url(state, redirect_uri)
     return SocialConnectResponse(auth_url=auth_url, state=state)
 
@@ -148,7 +149,7 @@ def oauth_callback(
     publishers: dict[SocialPlatform, SocialPublisher] = Depends(get_publishers_dep),
 ) -> HTMLResponse:
     """Handle OAuth callback, verify CSRF state once, store tokens, and notify opener."""
-    redirect_uri = token_store.consume_state(state, platform)
+    redirect_uri, label = token_store.consume_state_with_meta(state, platform)
     parsed_redir = urlparse(redirect_uri)
     target_origin = f"{parsed_redir.scheme}://{parsed_redir.netloc}"
 
@@ -182,7 +183,7 @@ def oauth_callback(
     try:
         publisher = _require_publisher(publishers, platform)
         token_data = publisher.exchange_code(code, redirect_uri)
-        token_store.save_tokens(platform, token_data)
+        account_id = token_store.save_account(platform, token_data, label=label)
     except Exception as exc:
         err_msg = str(exc) or "Social OAuth token exchange failed."
         return _callback_html_response(
@@ -200,6 +201,7 @@ def oauth_callback(
     message = {
         "type": "clipforge:oauth-complete",
         "platform": platform,
+        "accountId": account_id,
         "connected": True,
         "accountName": token_data.get("account_name") or token_data.get("accountName"),
     }
@@ -210,6 +212,16 @@ def oauth_callback(
         message=message,
         target_origin=target_origin,
     )
+
+
+@router.delete("/social/accounts/{account_id}", status_code=204)
+def disconnect_social_account_by_id(
+    account_id: str,
+    token_store: SocialTokenStore = Depends(get_token_store),
+) -> Response:
+    """Idempotently remove a specific connected social account by accountId."""
+    token_store.delete_account(account_id)
+    return Response(status_code=204)
 
 
 @router.delete("/social/{platform}/disconnect", status_code=204)
@@ -253,17 +265,17 @@ def publish_clip(
         )
 
     platforms = list(dict.fromkeys(payload.platforms))
-    req_hash = _request_hash(
-        "publish",
-        project_id,
-        {
-            "clipId": clip_id,
-            "platforms": platforms,
-            "title": payload.title,
-            "description": payload.description,
-            "privacy": payload.privacy,
-        },
-    )
+    account_ids = list(dict.fromkeys(payload.account_ids))
+    hash_payload: dict[str, Any] = {
+        "clipId": clip_id,
+        "platforms": platforms,
+        "title": payload.title,
+        "description": payload.description,
+        "privacy": payload.privacy,
+    }
+    if account_ids:
+        hash_payload["accountIds"] = account_ids
+    req_hash = _request_hash("publish", project_id, hash_payload)
 
     def worker(job_id: str) -> None:
         def work() -> dict[str, Any]:
@@ -274,8 +286,47 @@ def publish_clip(
                 privacy=payload.privacy,
             )
             platform_results: dict[str, dict[str, Any]] = {}
-            total = len(platforms)
+            account_results: dict[str, dict[str, Any]] = {}
 
+            if account_ids:
+                total = len(account_ids)
+                for idx, account_id in enumerate(account_ids):
+                    acct = token_store.get_account(account_id)
+                    platform_name = str(acct.get("platform") or "unknown") if acct else "unknown"
+                    try:
+                        if not acct:
+                            raise RuntimeError(f"Account '{account_id}' is not connected.")
+                        publisher = publishers.get(acct["platform"])
+                        if publisher is None:
+                            raise RuntimeError(f"No publisher registered for '{platform_name}'.")
+                        outcome = publisher.publish(acct, publish_payload)
+                        serialized = outcome.model_dump(by_alias=True, exclude_none=True)
+                        serialized["platform"] = platform_name
+                        serialized["accountName"] = acct.get("account_name") or acct.get("accountName")
+                        serialized["label"] = acct.get("label")
+                        account_results[account_id] = serialized
+                        platform_results[platform_name] = serialized
+                    except Exception as exc:
+                        serialized = PublishOutcome(
+                            status="FAILED",
+                            error=str(exc),
+                        ).model_dump(by_alias=True, exclude_none=True)
+                        serialized["platform"] = platform_name
+                        if acct:
+                            serialized["accountName"] = acct.get("account_name") or acct.get("accountName")
+                            serialized["label"] = acct.get("label")
+                        account_results[account_id] = serialized
+                        platform_results[platform_name] = serialized
+
+                    store.update_job(job_id, progress=int(((idx + 1) / total) * 95))
+
+                return {
+                    "clipId": clip_id,
+                    "accounts": account_results,
+                    "platforms": platform_results,
+                }
+
+            total = len(platforms)
             for idx, platform in enumerate(platforms):
                 try:
                     publisher = publishers.get(platform)

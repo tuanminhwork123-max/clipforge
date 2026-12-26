@@ -175,9 +175,11 @@ class AccountCapabilities(CamelModel):
 
 
 class SocialAccountStatus(CamelModel):
+    account_id: str | None = None
     platform: SocialPlatform
     connected: bool
     account_name: str | None = None
+    label: str | None = None
     expires_at: str | None = None
     capabilities: AccountCapabilities
 
@@ -188,6 +190,7 @@ class SocialAccountsResponse(CamelModel):
 
 class SocialConnectRequest(CamelModel):
     redirect_uri: str | None = None
+    label: str | None = None
 
 
 class SocialConnectResponse(CamelModel):
@@ -196,10 +199,17 @@ class SocialConnectResponse(CamelModel):
 
 
 class PublishRequest(CamelModel):
-    platforms: list[SocialPlatform] = Field(min_length=1)
+    platforms: list[SocialPlatform] = Field(default_factory=list)
+    account_ids: list[str] = Field(default_factory=list)
     title: str = Field(min_length=1)
     description: str = ""
     privacy: PrivacyMode = "PRIVATE"
+
+    @model_validator(mode="after")
+    def _validate_targets(self) -> PublishRequest:
+        if not self.platforms and not self.account_ids:
+            raise ValueError("Either platforms or accountIds must be non-empty")
+        return self
 
 
 class PublishOutcome(CamelModel):
