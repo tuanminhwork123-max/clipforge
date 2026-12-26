@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 
 from app.config import Settings
 from app.routes import get_settings_dep, get_store, utc_now_iso
@@ -99,3 +99,17 @@ def get_project(
     if project is None:
         raise AppError(404, "NOT_FOUND", f"Project '{project_id}' not found")
     return project
+
+
+@router.delete("/{project_id}", status_code=204)
+def delete_project(
+    project_id: str,
+    store: AppStore = Depends(get_store),
+    settings: Settings = Depends(get_settings_dep),
+) -> Response:
+    """Idempotently delete a project and its temporary segment cache while keeping rendered outputs."""
+    store.delete_project(project_id)
+    if settings.cache_dir.is_dir():
+        for cached_file in settings.cache_dir.glob(f"{project_id}_*.mp4"):
+            cached_file.unlink(missing_ok=True)
+    return Response(status_code=204)

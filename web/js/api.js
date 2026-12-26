@@ -41,6 +41,8 @@ export const api = {
   listProjects: (page = 1, pageSize = 20) =>
     requestJson(`/api/projects?page=${page}&pageSize=${pageSize}`),
   getProject: (projectId) => requestJson(`/api/projects/${encodeURIComponent(projectId)}`),
+  deleteProject: (projectId) =>
+    requestJson(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" }),
   analyzeProject: (payload) =>
     requestJson("/api/projects/analyze", { method: "POST", body: payload }),
   createClip: (projectId, payload) =>

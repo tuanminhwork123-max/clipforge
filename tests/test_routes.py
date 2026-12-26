@@ -702,3 +702,36 @@ def test_patch_clip_persists_frame_ratio_and_clears_stale_output(tmp_path: Path)
     assert body["outputFilename"] is None
 
 
+def test_delete_project_removes_json_cleans_cache_preserves_outputs_and_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    store = AppStore(tmp_path / "data")
+    proj = _make_project()
+    store.create_project(proj)
+    settings = _make_settings(tmp_path)
+    settings.ensure_dirs()
+
+    cache_file = settings.cache_dir / "proj-1_clip-1.mp4"
+    cache_file.write_bytes(b"cached-segment")
+    other_cache = settings.cache_dir / "other_clip-1.mp4"
+    other_cache.write_bytes(b"keep-other")
+    out_file = settings.outputs_dir / "proj-1_clip-1.mp4"
+    out_file.write_bytes(b"rendered-mp4")
+
+    app = create_app(store=store, settings=settings)
+    client = TestClient(app)
+
+    res1 = client.delete("/api/projects/proj-1")
+    assert res1.status_code == 204
+    assert not (store.projects_dir / "proj-1.json").exists()
+    assert not cache_file.exists()
+    assert other_cache.exists()
+    assert out_file.exists()
+
+    get_after = client.get("/api/projects/proj-1")
+    assert get_after.status_code == 404
+
+    res2 = client.delete("/api/projects/proj-1")
+    assert res2.status_code == 204
+
+

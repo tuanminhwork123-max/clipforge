@@ -82,6 +82,15 @@ class AppStore:
                 return None
             return Project.model_validate_json(path.read_text(encoding="utf-8"))
 
+    def delete_project(self, project_id: str) -> bool:
+        """Delete a persisted project JSON file idempotently."""
+        with self._lock:
+            path = self._project_path(project_id)
+            if not path.is_file():
+                return False
+            path.unlink()
+            return True
+
     def list_projects(
         self, page: int = 1, page_size: int = 20
     ) -> tuple[list[ProjectSummary], int]:

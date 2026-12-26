@@ -27,6 +27,7 @@ const el = {
   pillCuda: document.getElementById("pillCuda"),
   pillGemini: document.getElementById("pillGemini"),
   projectSelect: document.getElementById("projectSelect"),
+  deleteProjectBtn: document.getElementById("deleteProjectBtn"),
   analyzeForm: document.getElementById("analyzeForm"),
   youtubeUrlInput: document.getElementById("youtubeUrlInput"),
   geminiKeyInput: document.getElementById("geminiKeyInput"),
@@ -183,6 +184,7 @@ function renderActiveClip() {
   const hasClip = Boolean(clip);
   const isExported = Boolean(clip?.outputFilename);
 
+  if (el.deleteProjectBtn) el.deleteProjectBtn.disabled = !hasProject;
   el.addManualClipBtn.disabled = !hasProject;
   el.saveClipBtn.disabled = !hasClip;
   el.prepareSubtitlesBtn.disabled = !hasClip;
@@ -415,6 +417,39 @@ el.projectSelect.addEventListener("change", async () => {
     await loadProject(project);
   } catch (err) {
     showToast(err.message, true);
+  }
+});
+
+el.deleteProjectBtn?.addEventListener("click", async () => {
+  if (!state.project) return;
+  const projectName = state.project.name || state.project.title || state.project.id;
+  if (!window.confirm(`Xoa project "${projectName}"? (File MP4 da export trong outputs/ van duoc giu lai)`)) {
+    return;
+  }
+  const deletingId = state.project.id;
+  el.deleteProjectBtn.disabled = true;
+  try {
+    await api.deleteProject(deletingId);
+    state.project = null;
+    state.selectedClipId = null;
+    state.batchIds = new Set();
+    player.stopLoop();
+    updatePreviewBackground(null);
+    await refreshProjectsDropdown();
+    const firstOpt = Array.from(el.projectSelect.options).find((o) => o.value);
+    if (firstOpt) {
+      el.projectSelect.value = firstOpt.value;
+      const nextProject = await api.getProject(firstOpt.value);
+      await loadProject(nextProject);
+    } else {
+      el.projectSelect.value = "";
+      renderActiveClip();
+    }
+    showToast("Da xoa project.");
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    if (el.deleteProjectBtn) el.deleteProjectBtn.disabled = !state.project;
   }
 });
 
