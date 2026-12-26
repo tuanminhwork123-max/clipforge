@@ -5,6 +5,7 @@ import {
   renderHeatmap,
   renderHookSuggestions,
   renderOutputLinks,
+  renderSourceList,
   renderSubtitleTable,
 } from "./editor.js";
 import { ClipPlayerController } from "./player.js";
@@ -14,6 +15,7 @@ const GEMINI_STORAGE_KEY = "clipforge.geminiApiKey";
 
 const state = {
   project: null,
+  selectedSourceId: null,
   selectedClipId: null,
   frameRatio: "16:9",
   batchIds: new Set(),
@@ -27,7 +29,23 @@ const el = {
   pillCuda: document.getElementById("pillCuda"),
   pillGemini: document.getElementById("pillGemini"),
   projectSelect: document.getElementById("projectSelect"),
+  newProjectBtn: document.getElementById("newProjectBtn"),
   deleteProjectBtn: document.getElementById("deleteProjectBtn"),
+  heroNewProjectBtn: document.getElementById("heroNewProjectBtn"),
+  heroAddVideoBtn: document.getElementById("heroAddVideoBtn"),
+  workspaceSubtitle: document.getElementById("workspaceSubtitle"),
+  openAddVideoBtn: document.getElementById("openAddVideoBtn"),
+  sourceList: document.getElementById("sourceList"),
+  newProjectModal: document.getElementById("newProjectModal"),
+  closeNewProjectModalBtn: document.getElementById("closeNewProjectModalBtn"),
+  cancelNewProjectBtn: document.getElementById("cancelNewProjectBtn"),
+  newProjectForm: document.getElementById("newProjectForm"),
+  newProjectNameInput: document.getElementById("newProjectNameInput"),
+  createProjectSubmitBtn: document.getElementById("createProjectSubmitBtn"),
+  addVideoModal: document.getElementById("addVideoModal"),
+  closeAddVideoModalBtn: document.getElementById("closeAddVideoModalBtn"),
+  cancelAddVideoBtn: document.getElementById("cancelAddVideoBtn"),
+  addVideoContext: document.getElementById("addVideoContext"),
   analyzeForm: document.getElementById("analyzeForm"),
   youtubeUrlInput: document.getElementById("youtubeUrlInput"),
   geminiKeyInput: document.getElementById("geminiKeyInput"),
@@ -88,9 +106,41 @@ function showToast(message, isError = false) {
   }, 4500);
 }
 
+function getProjectSources() {
+  if (!state.project) return [];
+  if (Array.isArray(state.project.sources)) return state.project.sources;
+  return [];
+}
+
+function getSelectedSource() {
+  const sources = getProjectSources();
+  if (!sources.length) return null;
+  if (state.selectedSourceId) {
+    const found = sources.find((s) => s.id === state.selectedSourceId);
+    if (found) return found;
+  }
+  return sources[0];
+}
+
 function getSelectedClip() {
-  if (!state.project || !state.selectedClipId) return null;
-  return state.project.clips.find((c) => c.id === state.selectedClipId) || null;
+  const src = getSelectedSource();
+  const clips = src ? src.clips || [] : state.project?.clips || [];
+  if (!state.selectedClipId) return null;
+  return clips.find((c) => c.id === state.selectedClipId) || null;
+}
+
+function syncClipIntoProjectState(updatedClip) {
+  if (!state.project || !updatedClip) return;
+  for (const src of getProjectSources()) {
+    const idx = (src.clips || []).findIndex((c) => c.id === updatedClip.id);
+    if (idx !== -1) {
+      src.clips[idx] = updatedClip;
+    }
+  }
+  const flatIdx = (state.project.clips || []).findIndex((c) => c.id === updatedClip.id);
+  if (flatIdx !== -1) {
+    state.project.clips[flatIdx] = updatedClip;
+  }
 }
 
 function updateDurationBadge() {
@@ -179,18 +229,26 @@ function updatePreviewBackground(videoId) {
 }
 
 function renderActiveClip() {
+  const source = getSelectedSource();
   const clip = getSelectedClip();
   const hasProject = Boolean(state.project);
+  const hasSource = Boolean(source);
   const hasClip = Boolean(clip);
   const isExported = Boolean(clip?.outputFilename);
 
   if (el.deleteProjectBtn) el.deleteProjectBtn.disabled = !hasProject;
-  el.addManualClipBtn.disabled = !hasProject;
+  el.addManualClipBtn.disabled = !hasProject || !hasSource;
   el.saveClipBtn.disabled = !hasClip;
   el.prepareSubtitlesBtn.disabled = !hasClip;
   el.exportClipBtn.disabled = !hasClip;
   el.publishClipBtn.disabled = !isExported;
   el.batchExportBtn.disabled = !hasProject || state.batchIds.size === 0;
+
+  if (el.workspaceSubtitle) {
+    el.workspaceSubtitle.textContent = hasProject
+      ? `Project: ${state.project.name || state.project.title} (${getProjectSources().length} videos)`
+      : "Tao Project theo streamer/chu de, them nhieu link YouTube va cat clip doc 1080x1920.";
+  }
 
   if (!hasClip) {
     el.publishClipHint.textContent = "Chon clip va Export MP4 de dang len Social.";
@@ -200,9 +258,17 @@ function renderActiveClip() {
     el.publishClipHint.textContent = `San sang dang: ${clip.outputFilename}`;
   }
 
+  renderSourceList({
+    container: el.sourceList,
+    sources: getProjectSources(),
+    selectedSourceId: source?.id || null,
+    onSelect: (sourceId) => selectSource(sourceId),
+    onDelete: (sourceId) => handleDeleteSource(sourceId),
+  });
+
   renderClipList({
     container: el.clipList,
-    clips: state.project?.clips || [],
+    clips: source?.clips || [],
     selectedClipId: state.selectedClipId,
     batchSelectedIds: state.batchIds,
     onSelect: (clipId) => selectClip(clipId),
@@ -217,7 +283,7 @@ function renderActiveClip() {
   renderHeatmap({
     container: el.heatmapStrip,
     legendEl: el.heatmapLegend,
-    heatmap: state.project?.heatmap || [],
+    heatmap: source?.heatmap || [],
     clip,
   });
 
@@ -283,15 +349,37 @@ async function selectClip(clipId, seekPlayer = true) {
   }
 }
 
-async function loadProject(project) {
+async function selectSource(sourceId) {
+  const src = getProjectSources().find((s) => s.id === sourceId) || null;
+  state.selectedSourceId = src ? src.id : null;
+  state.selectedClipId = src?.clips?.[0]?.id || null;
+  updatePreviewBackground(src?.videoId || null);
+  renderActiveClip();
+  if (src?.videoId) {
+    const firstStart = src.clips?.[0]?.startSec || 0;
+    await player.loadVideo(src.videoId, firstStart);
+  } else {
+    player.stopLoop();
+  }
+}
+
+async function loadProject(project, preferredSourceId = null) {
   state.project = project;
   state.batchIds = new Set();
-  state.selectedClipId = project.clips?.[0]?.id || null;
-  updatePreviewBackground(project.videoId);
+  const sources = getProjectSources();
+  const targetSource =
+    (preferredSourceId && sources.find((s) => s.id === preferredSourceId)) ||
+    sources[0] ||
+    null;
+  state.selectedSourceId = targetSource ? targetSource.id : null;
+  state.selectedClipId = targetSource?.clips?.[0]?.id || null;
+  updatePreviewBackground(targetSource?.videoId || null);
   renderActiveClip();
-  if (project.videoId) {
-    const firstStart = project.clips?.[0]?.startSec || 0;
-    await player.loadVideo(project.videoId, firstStart);
+  if (targetSource?.videoId) {
+    const firstStart = targetSource.clips?.[0]?.startSec || 0;
+    await player.loadVideo(targetSource.videoId, firstStart);
+  } else {
+    player.stopLoop();
   }
 }
 
@@ -308,7 +396,8 @@ async function refreshProjectsDropdown(activeId = null) {
     for (const item of res.data || []) {
       const opt = document.createElement("option");
       opt.value = item.id;
-      opt.textContent = `${item.title} (${item.clipCount} clips)`;
+      const srcLabel = typeof item.sourceCount === "number" ? `${item.sourceCount} videos, ` : "";
+      opt.textContent = `${item.name || item.title} (${srcLabel}${item.clipCount} clips)`;
       if (item.id === current) opt.selected = true;
       el.projectSelect.appendChild(opt);
     }
@@ -350,21 +439,44 @@ async function saveActiveClipChanges(silent = false) {
     subtitles,
   });
 
-  const idx = state.project.clips.findIndex((c) => c.id === updated.id);
-  if (idx !== -1) state.project.clips[idx] = updated;
+  syncClipIntoProjectState(updated);
   renderActiveClip();
   if (!silent) showToast("Da luu thay doi clip.");
   return updated;
+}
+
+async function handleDeleteSource(sourceId) {
+  if (!state.project) return;
+  const src = getProjectSources().find((s) => s.id === sourceId);
+  const label = src?.title || src?.videoId || sourceId;
+  if (!window.confirm(`Xoa video "${label}" khoi project nay? (File MP4 da export trong outputs/ van duoc giu lai)`)) {
+    return;
+  }
+  try {
+    await api.deleteProjectSource(state.project.id, sourceId);
+    const refreshed = await api.getProject(state.project.id);
+    const nextSourceId =
+      state.selectedSourceId === sourceId ? null : state.selectedSourceId;
+    await loadProject(refreshed, nextSourceId);
+    await refreshProjectsDropdown(refreshed.id);
+    showToast("Da xoa video khoi project.");
+  } catch (err) {
+    showToast(err.message, true);
+  }
 }
 
 async function handleDeleteClip(clipId) {
   if (!state.project) return;
   try {
     await api.deleteClip(state.project.id, clipId);
-    state.project.clips = state.project.clips.filter((c) => c.id !== clipId);
+    for (const src of getProjectSources()) {
+      src.clips = (src.clips || []).filter((c) => c.id !== clipId);
+    }
+    state.project.clips = (state.project.clips || []).filter((c) => c.id !== clipId);
     state.batchIds.delete(clipId);
     if (state.selectedClipId === clipId) {
-      state.selectedClipId = state.project.clips[0]?.id || null;
+      const activeSrc = getSelectedSource();
+      state.selectedClipId = activeSrc?.clips?.[0]?.id || null;
     }
     renderActiveClip();
     showToast("Da xoa clip.");
@@ -379,7 +491,74 @@ function setProgress(wrapEl, barEl, labelEl, active, pct = 0, text = "") {
   if (text) labelEl.textContent = text;
 }
 
+function openNewProjectModal() {
+  el.newProjectNameInput.value = "";
+  el.newProjectModal.classList.remove("hidden");
+  el.newProjectNameInput.focus();
+}
+
+function closeNewProjectModal() {
+  el.newProjectModal.classList.add("hidden");
+}
+
+function openAddVideoModal() {
+  if (el.addVideoContext) {
+    el.addVideoContext.textContent = state.project
+      ? `Them video vao project "${state.project.name || state.project.title}".`
+      : "Tao project moi va phan tich highlight tu link YouTube.";
+  }
+  el.addVideoModal.classList.remove("hidden");
+  el.youtubeUrlInput.focus();
+}
+
+function closeAddVideoModal() {
+  el.addVideoModal.classList.add("hidden");
+}
+
 // Event Wiring
+el.newProjectBtn?.addEventListener("click", openNewProjectModal);
+el.heroNewProjectBtn?.addEventListener("click", openNewProjectModal);
+el.closeNewProjectModalBtn?.addEventListener("click", closeNewProjectModal);
+el.cancelNewProjectBtn?.addEventListener("click", closeNewProjectModal);
+el.newProjectModal?.addEventListener("click", (e) => {
+  if (e.target === el.newProjectModal) closeNewProjectModal();
+});
+
+el.openAddVideoBtn?.addEventListener("click", openAddVideoModal);
+el.heroAddVideoBtn?.addEventListener("click", openAddVideoModal);
+el.closeAddVideoModalBtn?.addEventListener("click", closeAddVideoModal);
+el.cancelAddVideoBtn?.addEventListener("click", closeAddVideoModal);
+el.addVideoModal?.addEventListener("click", (e) => {
+  if (e.target === el.addVideoModal) closeAddVideoModal();
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (el.newProjectModal && !el.newProjectModal.classList.contains("hidden")) {
+    closeNewProjectModal();
+  } else if (el.addVideoModal && !el.addVideoModal.classList.contains("hidden")) {
+    closeAddVideoModal();
+  }
+});
+
+el.newProjectForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = el.newProjectNameInput.value.trim();
+  if (!name) return;
+  el.createProjectSubmitBtn.disabled = true;
+  try {
+    const project = await api.createProject({ name });
+    closeNewProjectModal();
+    await loadProject(project);
+    await refreshProjectsDropdown(project.id);
+    showToast(`Da tao project "${project.name}". Hay bam + Add Video!`);
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    el.createProjectSubmitBtn.disabled = false;
+  }
+});
+
 el.analyzeForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const youtubeUrl = el.youtubeUrlInput.value.trim();
@@ -394,13 +573,29 @@ el.analyzeForm.addEventListener("submit", async (e) => {
   const analyzeLabelEl = el.analyzeSubmitBtn.querySelector("span") || el.analyzeSubmitBtn;
   analyzeLabelEl.textContent = "Analyzing...";
   try {
-    const project = await api.analyzeProject({
-      youtubeUrl,
-      geminiApiKey: geminiApiKey || undefined,
-    });
-    await loadProject(project);
+    let project;
+    let addedSourceId = null;
+    if (state.project) {
+      const prevIds = new Set(getProjectSources().map((s) => s.id));
+      project = await api.analyzeProjectSource(state.project.id, {
+        youtubeUrl,
+        geminiApiKey: geminiApiKey || undefined,
+      });
+      const added = (project.sources || []).find((s) => !prevIds.has(s.id));
+      addedSourceId = added ? added.id : project.sources?.[project.sources.length - 1]?.id || null;
+    } else {
+      project = await api.analyzeProject({
+        youtubeUrl,
+        geminiApiKey: geminiApiKey || undefined,
+      });
+      addedSourceId = project.sources?.[0]?.id || null;
+    }
+    closeAddVideoModal();
+    el.youtubeUrlInput.value = "";
+    await loadProject(project, addedSourceId);
     await refreshProjectsDropdown(project.id);
-    showToast(`Da tim thay ${project.clips.length} clip de xuat.`);
+    const activeSrc = getSelectedSource();
+    showToast(`Da them video voi ${(activeSrc?.clips || []).length} clip de xuat.`);
   } catch (err) {
     showToast(err.message, true);
   } finally {
@@ -431,6 +626,7 @@ el.deleteProjectBtn?.addEventListener("click", async () => {
   try {
     await api.deleteProject(deletingId);
     state.project = null;
+    state.selectedSourceId = null;
     state.selectedClipId = null;
     state.batchIds = new Set();
     player.stopLoop();
@@ -461,13 +657,19 @@ el.addManualClipBtn.addEventListener("click", async () => {
   const startSec = endSec > playhead ? playhead : Math.max(0, endSec - 30);
 
   try {
+    const src = getSelectedSource();
     const clip = await api.createClip(state.project.id, {
-      title: `Manual Clip ${state.project.clips.length + 1}`,
+      sourceId: src?.id || undefined,
+      title: `Manual Clip ${(src?.clips || state.project.clips || []).length + 1}`,
       startSec,
       endSec: Math.max(startSec + 1, endSec),
       hookText: "",
       frameRatio: state.frameRatio || "16:9",
     });
+    if (src) {
+      src.clips = src.clips || [];
+      src.clips.push(clip);
+    }
     state.project.clips.push(clip);
     await selectClip(clip.id);
     showToast("Da them clip thu cong.");
@@ -549,7 +751,11 @@ el.prepareSubtitlesBtn.addEventListener("click", async () => {
     if (state.project?.id !== targetProjectId) return;
     const refreshed = await api.getProject(targetProjectId);
     if (state.project?.id !== targetProjectId) return;
+    const prevSourceId = state.selectedSourceId;
+    const prevClipId = state.selectedClipId;
     state.project = refreshed;
+    state.selectedSourceId = prevSourceId;
+    state.selectedClipId = prevClipId;
     renderActiveClip();
     showToast("Da tao phu de xong. Ban co the sua truc tiep truoc khi Export.");
   } catch (err) {
@@ -577,7 +783,11 @@ el.exportClipBtn.addEventListener("click", async () => {
     if (state.project?.id !== targetProjectId) return;
     const refreshed = await api.getProject(targetProjectId);
     if (state.project?.id !== targetProjectId) return;
+    const prevSourceId = state.selectedSourceId;
+    const prevClipId = state.selectedClipId;
     state.project = refreshed;
+    state.selectedSourceId = prevSourceId;
+    state.selectedClipId = prevClipId;
     renderActiveClip();
     if (doneJob.result?.outputFilename) {
       renderOutputLinks(el.singleOutputLinks, [doneJob.result.outputFilename]);
@@ -607,7 +817,11 @@ el.batchExportBtn.addEventListener("click", async () => {
     renderOutputLinks(el.batchOutputLinks, files);
     const refreshed = await api.getProject(targetProjectId);
     if (state.project?.id !== targetProjectId) return;
+    const prevSourceId = state.selectedSourceId;
+    const prevClipId = state.selectedClipId;
     state.project = refreshed;
+    state.selectedSourceId = prevSourceId;
+    state.selectedClipId = prevClipId;
     renderActiveClip();
     showToast(`Da xuat xong ${files.length} clip.`);
   } catch (err) {

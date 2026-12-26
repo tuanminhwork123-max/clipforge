@@ -111,10 +111,12 @@ class AppStore:
             summaries = [
                 ProjectSummary(
                     id=p.id,
+                    name=p.name or p.title,
                     youtube_url=p.youtube_url,
                     video_id=p.video_id,
-                    title=p.title,
+                    title=p.name or p.title,
                     duration_sec=p.duration_sec,
+                    source_count=len(p.sources),
                     clip_count=len(p.clips),
                     created_at=p.created_at,
                     updated_at=p.updated_at,

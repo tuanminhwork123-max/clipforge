@@ -735,3 +735,140 @@ def test_delete_project_removes_json_cleans_cache_preserves_outputs_and_is_idemp
     assert res2.status_code == 204
 
 
+def test_multi_video_project_workspace_v1_migration_and_source_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = AppStore(tmp_path / "data")
+    settings = _make_settings(tmp_path)
+    settings.ensure_dirs()
+
+    # 1. Seed a legacy v1 project JSON directly on disk (no "sources" / "name")
+    legacy_path = store.projects_dir / "legacy-1.json"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(
+        """{
+  "id": "legacy-1",
+  "youtubeUrl": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+  "videoId": "dQw4w9WgXcQ",
+  "title": "Legacy Stream",
+  "durationSec": 120.0,
+  "heatmap": [{"startSec": 0.0, "endSec": 10.0, "value": 0.9}],
+  "clips": [
+    {
+      "id": "clip-legacy",
+      "title": "Old Clip",
+      "startSec": 10.0,
+      "endSec": 40.0,
+      "viralScore": 90,
+      "reason": "Peak",
+      "hookOptions": ["Old hook"],
+      "hookText": "Old hook",
+      "frameRatio": "16:9",
+      "subtitles": [],
+      "outputFilename": "legacy-1_clip-legacy.mp4"
+    }
+  ],
+  "createdAt": "2026-01-01T00:00:00Z",
+  "updatedAt": "2026-01-01T00:00:00Z"
+}""",
+        encoding="utf-8",
+    )
+
+    app = create_app(store=store, settings=settings)
+    client = TestClient(app)
+
+    migrated = client.get("/api/projects/legacy-1")
+    assert migrated.status_code == 200
+    m_body = migrated.json()
+    assert m_body["name"] == "Legacy Stream"
+    assert len(m_body["sources"]) == 1
+    assert m_body["sources"][0]["youtubeUrl"] == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert m_body["sources"][0]["clips"][0]["outputFilename"] == "legacy-1_clip-legacy.mp4"
+
+    # 2. Create named workspace Project ("KSI")
+    created_ws = client.post("/api/projects", json={"name": "KSI"})
+    assert created_ws.status_code == 201
+    ws = created_ws.json()
+    ws_id = ws["id"]
+    assert ws["name"] == "KSI"
+    assert ws["sources"] == []
+
+    # 3. Add two video links via POST /api/projects/{id}/sources/analyze
+    def fake_fetch(url: str, **_kw: Any) -> VideoMetadata:
+        if "VID_ONE_1111" in url:
+            return VideoMetadata(
+                video_id="VID_ONE_1111",
+                title="KSI Video One",
+                duration_sec=200.0,
+                heatmap=[HeatmapPoint(start_sec=0.0, end_sec=10.0, value=0.8)],
+                transcript_segments=[],
+            )
+        return VideoMetadata(
+            video_id="VID_TWO_2222",
+            title="KSI Video Two",
+            duration_sec=300.0,
+            heatmap=[HeatmapPoint(start_sec=50.0, end_sec=60.0, value=0.95)],
+            transcript_segments=[],
+        )
+
+    def fake_highlights(meta: VideoMetadata, api_key: str, max_clips: int = 8) -> list[ClipSuggestion]:
+        return [
+            ClipSuggestion(
+                title=f"Clip for {meta.video_id}",
+                start_sec=10.0,
+                end_sec=40.0,
+                viral_score=88,
+                reason="Funny",
+                hook_options=[f"Hook {meta.video_id}"],
+            )
+        ]
+
+    monkeypatch.setattr("app.routes.projects.fetch_video_context", fake_fetch)
+    monkeypatch.setattr("app.routes.projects.find_streamer_highlights", fake_highlights)
+
+    s1_res = client.post(
+        f"/api/projects/{ws_id}/sources/analyze",
+        json={"youtubeUrl": "https://www.youtube.com/watch?v=VID_ONE_1111", "geminiApiKey": "k"},
+    )
+    assert s1_res.status_code == 201
+    s2_res = client.post(
+        f"/api/projects/{ws_id}/sources/analyze",
+        json={"youtubeUrl": "https://www.youtube.com/watch?v=VID_TWO_2222", "geminiApiKey": "k"},
+    )
+    assert s2_res.status_code == 201
+    ws_after = s2_res.json()
+    assert len(ws_after["sources"]) == 2
+    source1, source2 = ws_after["sources"][0], ws_after["sources"][1]
+    clip2_id = source2["clips"][0]["id"]
+
+    # 4. Export clip from 2nd source uses 2nd source's youtubeUrl
+    seen_dl_urls: list[str] = []
+
+    def fake_download(url: str, start_sec: float, end_sec: float, out_path: Path, ffmpeg_path: str | None) -> Path:
+        seen_dl_urls.append(url)
+        out_path.write_bytes(b"seg")
+        return out_path
+
+    def fake_render(input_path: Path, output_path: Path, hook_text: str, cues: Any, ffmpeg_path: str | None, prefer_nvenc: bool = True) -> Path:
+        output_path.write_bytes(b"mp4")
+        return output_path
+
+    monkeypatch.setattr("app.routes.clips.download_clip_segment", fake_download)
+    monkeypatch.setattr("app.routes.clips.render_streamer_short", fake_render)
+
+    exp_res = client.post(f"/api/projects/{ws_id}/clips/{clip2_id}/export")
+    assert exp_res.status_code == 202
+    assert client.get(f"/api/jobs/{exp_res.json()['jobId']}").json()["status"] == "COMPLETED"
+    assert seen_dl_urls == ["https://www.youtube.com/watch?v=VID_TWO_2222"]
+
+    # 5. Delete 2nd source: cleans clip2 cache, preserves clip2 output MP4, keeps source1
+    out_file = settings.outputs_dir / f"{ws_id}_{clip2_id}.mp4"
+    assert out_file.is_file()
+    del_src = client.delete(f"/api/projects/{ws_id}/sources/{source2['id']}")
+    assert del_src.status_code == 204
+    assert not (settings.cache_dir / f"{ws_id}_{clip2_id}.mp4").exists()
+    assert out_file.is_file()
+    ws_final = client.get(f"/api/projects/{ws_id}").json()
+    assert [s["id"] for s in ws_final["sources"]] == [source1["id"]]
+
+

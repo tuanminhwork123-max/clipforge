@@ -77,24 +77,87 @@ class Clip(CamelModel):
     output_filename: str | None = None
 
 
-class Project(CamelModel):
+class VideoSource(CamelModel):
     id: str
     youtube_url: str
     video_id: str
     title: str
-    duration_sec: float = Field(ge=0)
+    duration_sec: float = Field(default=0.0, ge=0)
+    heatmap: list[HeatmapPoint] = Field(default_factory=list)
+    clips: list[Clip] = Field(default_factory=list)
+
+
+class Project(CamelModel):
+    id: str
+    name: str = ""
+    sources: list[VideoSource] = Field(default_factory=list)
+    youtube_url: str = ""
+    video_id: str = ""
+    title: str = ""
+    duration_sec: float = Field(default=0.0, ge=0)
     heatmap: list[HeatmapPoint] = Field(default_factory=list)
     clips: list[Clip] = Field(default_factory=list)
     created_at: str
     updated_at: str
 
+    def sync_from_sources(self) -> None:
+        """Keep legacy compatibility root fields synchronized with sources."""
+        if not self.name and self.title:
+            self.name = self.title
+        if not self.title and self.name:
+            self.title = self.name
+        if self.sources:
+            first = self.sources[0]
+            self.youtube_url = first.youtube_url
+            self.video_id = first.video_id
+            if not self.name:
+                self.name = first.title
+            if not self.title:
+                self.title = self.name
+            self.duration_sec = first.duration_sec
+            self.heatmap = list(first.heatmap)
+            if len(self.sources) == 1:
+                self.clips = first.clips
+            else:
+                self.clips = [clip for src in self.sources for clip in src.clips]
+        else:
+            self.youtube_url = ""
+            self.video_id = ""
+            self.duration_sec = 0.0
+            self.heatmap = []
+            self.clips = []
+
+    @model_validator(mode="after")
+    def _migrate_v1_or_sync(self) -> Project:
+        if not self.sources and (self.youtube_url or self.video_id or self.clips):
+            src_title = self.title or self.name or "Untitled Video"
+            self.sources = [
+                VideoSource(
+                    id=f"src-{self.video_id or 'legacy'}",
+                    youtube_url=self.youtube_url,
+                    video_id=self.video_id,
+                    title=src_title,
+                    duration_sec=self.duration_sec,
+                    heatmap=list(self.heatmap),
+                    clips=list(self.clips),
+                )
+            ]
+        self.sync_from_sources()
+        return self
+
+
+class CreateProjectRequest(CamelModel):
+    name: str = Field(min_length=1, max_length=120)
+
 
 class ProjectSummary(CamelModel):
     id: str
-    youtube_url: str
-    video_id: str
-    title: str
-    duration_sec: float = Field(ge=0)
+    name: str = ""
+    youtube_url: str = ""
+    video_id: str = ""
+    title: str = ""
+    duration_sec: float = Field(default=0.0, ge=0)
+    source_count: int = 0
     clip_count: int = 0
     created_at: str
     updated_at: str
@@ -128,6 +191,7 @@ class AnalyzeProjectRequest(CamelModel):
 
 
 class CreateClipRequest(CamelModel):
+    source_id: str | None = None
     title: str | None = None
     start_sec: float = Field(ge=0)
     end_sec: float = Field(gt=0)

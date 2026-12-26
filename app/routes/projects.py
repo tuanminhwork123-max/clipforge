@@ -10,9 +10,11 @@ from app.schemas import (
     AnalyzeProjectRequest,
     AppError,
     Clip,
+    CreateProjectRequest,
     PaginatedProjectsResponse,
     PaginationMeta,
     Project,
+    VideoSource,
 )
 from app.services.highlights import find_streamer_highlights
 from app.services.youtube import fetch_video_context
@@ -21,13 +23,9 @@ from app.store import AppStore
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 
-@router.post("/analyze", status_code=201, response_model=Project)
-def analyze_project(
-    payload: AnalyzeProjectRequest,
-    store: AppStore = Depends(get_store),
-    settings: Settings = Depends(get_settings_dep),
-) -> Project:
-    """Fetch YouTube metadata/transcript, detect highlights, and persist a new Project."""
+def _build_video_source(
+    payload: AnalyzeProjectRequest, settings: Settings
+) -> VideoSource:
     cookie_kwargs: dict[str, str] = {}
     if getattr(settings, "ytdlp_cookies_file", ""):
         cookie_kwargs["cookies_file"] = settings.ytdlp_cookies_file
@@ -40,8 +38,6 @@ def analyze_project(
         api_key=api_key,
         max_clips=payload.max_clips,
     )
-
-    now = utc_now_iso()
     clips = [
         Clip(
             id=uuid.uuid4().hex[:12],
@@ -55,8 +51,7 @@ def analyze_project(
         )
         for item in suggestions
     ]
-
-    project = Project(
+    return VideoSource(
         id=uuid.uuid4().hex[:12],
         youtube_url=payload.youtube_url,
         video_id=meta.video_id,
@@ -64,10 +59,101 @@ def analyze_project(
         duration_sec=meta.duration_sec,
         heatmap=meta.heatmap,
         clips=clips,
+    )
+
+
+@router.post("", status_code=201, response_model=Project)
+def create_project(
+    payload: CreateProjectRequest,
+    store: AppStore = Depends(get_store),
+) -> Project:
+    """Create a named workspace Project ready to hold multiple video links."""
+    name = payload.name.strip()
+    if not name:
+        raise AppError(422, "VALIDATION_ERROR", "Project name must not be empty")
+    now = utc_now_iso()
+    project = Project(
+        id=uuid.uuid4().hex[:12],
+        name=name,
+        title=name,
+        sources=[],
         created_at=now,
         updated_at=now,
     )
     return store.create_project(project)
+
+
+@router.post("/analyze", status_code=201, response_model=Project)
+def analyze_project(
+    payload: AnalyzeProjectRequest,
+    store: AppStore = Depends(get_store),
+    settings: Settings = Depends(get_settings_dep),
+) -> Project:
+    """Fetch YouTube metadata/transcript, detect highlights, and persist a new Project."""
+    source = _build_video_source(payload, settings)
+    now = utc_now_iso()
+    project = Project(
+        id=uuid.uuid4().hex[:12],
+        name=source.title,
+        title=source.title,
+        sources=[source],
+        created_at=now,
+        updated_at=now,
+    )
+    return store.create_project(project)
+
+
+@router.post("/{project_id}/sources/analyze", status_code=201, response_model=Project)
+def analyze_project_source(
+    project_id: str,
+    payload: AnalyzeProjectRequest,
+    store: AppStore = Depends(get_store),
+    settings: Settings = Depends(get_settings_dep),
+) -> Project:
+    """Analyze a new YouTube URL and append it as a VideoSource on an existing Project."""
+    existing = store.get_project(project_id)
+    if existing is None:
+        raise AppError(404, "NOT_FOUND", f"Project '{project_id}' not found")
+
+    source = _build_video_source(payload, settings)
+
+    def mutator(project: Project) -> None:
+        project.sources.append(source)
+        project.sync_from_sources()
+        project.updated_at = utc_now_iso()
+
+    updated, _ = store.update_project(project_id, mutator)
+    return updated
+
+
+@router.delete("/{project_id}/sources/{source_id}", status_code=204)
+def delete_project_source(
+    project_id: str,
+    source_id: str,
+    store: AppStore = Depends(get_store),
+    settings: Settings = Depends(get_settings_dep),
+) -> Response:
+    """Idempotently remove a VideoSource from a Project and clean its temporary segment cache."""
+
+    def mutator(project: Project) -> list[str]:
+        removed_clip_ids: list[str] = []
+        kept_sources: list[VideoSource] = []
+        for src in project.sources:
+            if src.id == source_id:
+                removed_clip_ids.extend(clip.id for clip in src.clips)
+            else:
+                kept_sources.append(src)
+        if len(kept_sources) != len(project.sources):
+            project.sources = kept_sources
+            project.sync_from_sources()
+            project.updated_at = utc_now_iso()
+        return removed_clip_ids
+
+    _, removed_clip_ids = store.update_project(project_id, mutator)
+    for clip_id in removed_clip_ids:
+        cached = settings.cache_dir / f"{project_id}_{clip_id}.mp4"
+        cached.unlink(missing_ok=True)
+    return Response(status_code=204)
 
 
 @router.get("", response_model=PaginatedProjectsResponse)

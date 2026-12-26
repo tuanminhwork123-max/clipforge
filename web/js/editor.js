@@ -23,6 +23,55 @@ export function formatSec(sec) {
   return `${mins}:${String(rem).padStart(2, "0")}`;
 }
 
+export function renderSourceList({
+  container,
+  sources,
+  selectedSourceId,
+  onSelect,
+  onDelete,
+}) {
+  if (!container) return;
+  container.replaceChildren();
+  if (!sources || !sources.length) {
+    const empty = document.createElement("li");
+    empty.className = "empty-note";
+    empty.textContent = "Chua co video nao trong project. Bam + Add Video.";
+    container.appendChild(empty);
+    return;
+  }
+
+  for (const src of sources) {
+    const li = document.createElement("li");
+    li.className = `source-item${src.id === selectedSourceId ? " is-selected" : ""}`;
+
+    const selectBtn = document.createElement("button");
+    selectBtn.type = "button";
+    selectBtn.className = "source-select-btn";
+    selectBtn.addEventListener("click", () => onSelect(src.id));
+
+    const title = document.createElement("span");
+    title.className = "source-title";
+    title.textContent = src.title || src.videoId || "YouTube Video";
+
+    const meta = document.createElement("span");
+    meta.className = "clip-meta";
+    const clipCount = Array.isArray(src.clips) ? src.clips.length : 0;
+    meta.textContent = `${formatSec(src.durationSec)} · ${clipCount} clips`;
+
+    selectBtn.append(title, meta);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger btn-sm";
+    delBtn.setAttribute("aria-label", `Xoa video ${src.title || src.videoId || ""}`);
+    delBtn.appendChild(createTrashIcon());
+    delBtn.addEventListener("click", () => onDelete(src.id));
+
+    li.append(selectBtn, delBtn);
+    container.appendChild(li);
+  }
+}
+
 export function renderClipList({
   container,
   clips,

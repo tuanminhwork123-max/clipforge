@@ -41,10 +41,22 @@ export const api = {
   listProjects: (page = 1, pageSize = 20) =>
     requestJson(`/api/projects?page=${page}&pageSize=${pageSize}`),
   getProject: (projectId) => requestJson(`/api/projects/${encodeURIComponent(projectId)}`),
+  createProject: (payload) =>
+    requestJson("/api/projects", { method: "POST", body: payload }),
   deleteProject: (projectId) =>
     requestJson(`/api/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" }),
   analyzeProject: (payload) =>
     requestJson("/api/projects/analyze", { method: "POST", body: payload }),
+  analyzeProjectSource: (projectId, payload) =>
+    requestJson(`/api/projects/${encodeURIComponent(projectId)}/sources/analyze`, {
+      method: "POST",
+      body: payload,
+    }),
+  deleteProjectSource: (projectId, sourceId) =>
+    requestJson(
+      `/api/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}`,
+      { method: "DELETE" }
+    ),
   createClip: (projectId, payload) =>
     requestJson(`/api/projects/${encodeURIComponent(projectId)}/clips`, {
       method: "POST",

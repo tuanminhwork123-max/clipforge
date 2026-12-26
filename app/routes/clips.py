@@ -19,6 +19,7 @@ from app.schemas import (
     CreateClipRequest,
     Project,
     UpdateClipRequest,
+    VideoSource,
 )
 from app.services.renderer import render_streamer_short
 from app.services.transcriber import transcribe_segment
@@ -47,11 +48,22 @@ def _require_project(store: AppStore, project_id: str) -> Project:
     return project
 
 
-def _find_clip(project: Project, clip_id: str) -> tuple[int, Clip]:
+def _find_clip_with_source(
+    project: Project, clip_id: str
+) -> tuple[VideoSource | None, int | None, int, Clip]:
+    for src_idx, src in enumerate(project.sources):
+        for clip_idx, clip in enumerate(src.clips):
+            if clip.id == clip_id:
+                return src, src_idx, clip_idx, clip
     for idx, clip in enumerate(project.clips):
         if clip.id == clip_id:
-            return idx, clip
+            return None, None, idx, clip
     raise AppError(404, "NOT_FOUND", f"Clip '{clip_id}' not found in project '{project.id}'")
+
+
+def _find_clip(project: Project, clip_id: str) -> tuple[int, Clip]:
+    _, _, clip_idx, clip = _find_clip_with_source(project, clip_id)
+    return clip_idx, clip
 
 
 def _request_hash(route_tag: str, project_id: str, payload: Any) -> str:
@@ -63,7 +75,12 @@ def _request_hash(route_tag: str, project_id: str, payload: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _ensure_segment(project: Project, clip: Clip, settings: Settings) -> Path:
+def _ensure_segment(
+    project: Project,
+    clip: Clip,
+    settings: Settings,
+    youtube_url: str | None = None,
+) -> Path:
     segment_path = settings.cache_dir / f"{project.id}_{clip.id}.mp4"
     if segment_path.is_file():
         return segment_path
@@ -83,7 +100,7 @@ def _ensure_segment(project: Project, clip: Clip, settings: Settings) -> Path:
             if getattr(settings, "ytdlp_cookies_from_browser", ""):
                 cookie_kwargs["cookies_from_browser"] = settings.ytdlp_cookies_from_browser
             download_clip_segment(
-                project.youtube_url,
+                youtube_url or project.youtube_url,
                 clip.start_sec,
                 clip.end_sec,
                 tmp_path,
@@ -154,13 +171,33 @@ def create_clip(
     payload: CreateClipRequest,
     store: AppStore = Depends(get_store),
 ) -> Clip:
-    """Create a manual clip range on an existing project."""
+    """Create a manual clip range on an existing project video source."""
 
     def mutator(project: Project) -> Clip:
+        if not project.sources:
+            raise AppError(
+                400,
+                "NO_VIDEO_SOURCE",
+                "Project has no video sources yet. Add a YouTube video first.",
+            )
+        target_src: VideoSource | None = None
+        if payload.source_id:
+            target_src = next(
+                (s for s in project.sources if s.id == payload.source_id), None
+            )
+            if target_src is None:
+                raise AppError(
+                    404,
+                    "NOT_FOUND",
+                    f"Video source '{payload.source_id}' not found in project '{project.id}'",
+                )
+        else:
+            target_src = project.sources[0]
+
         title = (
             payload.title.strip()
             if payload.title and payload.title.strip()
-            else f"Clip {len(project.clips) + 1}"
+            else f"Clip {len(target_src.clips) + 1}"
         )
         clip = Clip(
             id=uuid.uuid4().hex[:12],
@@ -170,7 +207,8 @@ def create_clip(
             hook_text=payload.hook_text or "",
             frame_ratio=payload.frame_ratio or "16:9",
         )
-        project.clips.append(clip)
+        target_src.clips.append(clip)
+        project.sync_from_sources()
         project.updated_at = utc_now_iso()
         return clip
 
@@ -189,7 +227,7 @@ def update_clip(
     """Update a clip's title, boundaries, hook text, or subtitle cues."""
 
     def mutator(project: Project) -> tuple[Clip, bool]:
-        idx, clip = _find_clip(project, clip_id)
+        _, src_idx, clip_idx, clip = _find_clip_with_source(project, clip_id)
         new_start = payload.start_sec if payload.start_sec is not None else clip.start_sec
         new_end = payload.end_sec if payload.end_sec is not None else clip.end_sec
         if new_end <= new_start:
@@ -216,7 +254,11 @@ def update_clip(
         ):
             updates["output_filename"] = None
         updated_clip = clip.model_copy(update=updates)
-        project.clips[idx] = updated_clip
+        if src_idx is not None:
+            project.sources[src_idx].clips[clip_idx] = updated_clip
+        else:
+            project.clips[clip_idx] = updated_clip
+        project.sync_from_sources()
         project.updated_at = utc_now_iso()
         return updated_clip, range_changed
 
@@ -237,9 +279,14 @@ def delete_clip(
     """Idempotently remove a clip from an existing project."""
 
     def mutator(project: Project) -> None:
-        remaining = [clip for clip in project.clips if clip.id != clip_id]
-        if len(remaining) != len(project.clips):
-            project.clips = remaining
+        changed = False
+        for src in project.sources:
+            kept = [clip for clip in src.clips if clip.id != clip_id]
+            if len(kept) != len(src.clips):
+                src.clips = kept
+                changed = True
+        if changed:
+            project.sync_from_sources()
             project.updated_at = utc_now_iso()
 
     store.update_project(project_id, mutator)
@@ -257,14 +304,19 @@ def transcribe_clip(
 ) -> dict[str, str]:
     """Queue a background Whisper transcription job for a clip."""
     project = _require_project(store, project_id)
-    _find_clip(project, clip_id)
+    _find_clip_with_source(project, clip_id)
 
     def worker(job_id: str) -> None:
         def work() -> dict[str, Any]:
             store.update_job(job_id, progress=10)
             proj = _require_project(store, project_id)
-            _, clip = _find_clip(proj, clip_id)
-            segment_path = _ensure_segment(proj, clip, settings)
+            src, _, _, clip = _find_clip_with_source(proj, clip_id)
+            segment_path = _ensure_segment(
+                proj,
+                clip,
+                settings,
+                youtube_url=src.youtube_url if src is not None else None,
+            )
 
             store.update_job(job_id, progress=40)
             extra_kwargs = (
@@ -277,8 +329,15 @@ def transcribe_clip(
             )
 
             def mutator(latest: Project) -> None:
-                latest_idx, latest_clip = _find_clip(latest, clip_id)
-                latest.clips[latest_idx] = latest_clip.model_copy(update={"subtitles": cues})
+                _, latest_src_idx, latest_clip_idx, latest_clip = _find_clip_with_source(
+                    latest, clip_id
+                )
+                updated_clip = latest_clip.model_copy(update={"subtitles": cues})
+                if latest_src_idx is not None:
+                    latest.sources[latest_src_idx].clips[latest_clip_idx] = updated_clip
+                else:
+                    latest.clips[latest_clip_idx] = updated_clip
+                latest.sync_from_sources()
                 latest.updated_at = utc_now_iso()
 
             store.update_project(project_id, mutator)
@@ -308,8 +367,13 @@ def _render_single_clip(
     clip_id: str,
 ) -> str:
     proj = _require_project(store, project_id)
-    _, clip = _find_clip(proj, clip_id)
-    segment_path = _ensure_segment(proj, clip, settings)
+    src, _, _, clip = _find_clip_with_source(proj, clip_id)
+    segment_path = _ensure_segment(
+        proj,
+        clip,
+        settings,
+        youtube_url=src.youtube_url if src is not None else None,
+    )
 
     output_filename = f"{proj.id}_{clip.id}.mp4"
     output_path = settings.outputs_dir / output_filename
@@ -336,10 +400,17 @@ def _render_single_clip(
             raise
 
     def mutator(latest: Project) -> None:
-        latest_idx, latest_clip = _find_clip(latest, clip_id)
-        latest.clips[latest_idx] = latest_clip.model_copy(
+        _, latest_src_idx, latest_clip_idx, latest_clip = _find_clip_with_source(
+            latest, clip_id
+        )
+        updated_clip = latest_clip.model_copy(
             update={"output_filename": output_filename}
         )
+        if latest_src_idx is not None:
+            latest.sources[latest_src_idx].clips[latest_clip_idx] = updated_clip
+        else:
+            latest.clips[latest_clip_idx] = updated_clip
+        latest.sync_from_sources()
         latest.updated_at = utc_now_iso()
 
     store.update_project(project_id, mutator)

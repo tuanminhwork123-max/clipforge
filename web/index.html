@@ -31,6 +31,12 @@
         <select id="projectSelect" class="project-select">
           <option value="">-- Project da luu --</option>
         </select>
+        <button id="newProjectBtn" type="button" class="btn btn-secondary btn-sm">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+          </svg>
+          <span>New Project</span>
+        </button>
         <button id="deleteProjectBtn" type="button" class="btn btn-danger btn-sm" aria-label="Xoa project hien tai" title="Xoa project hien tai" disabled>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" stroke-linecap="round" stroke-linejoin="round" />
@@ -50,49 +56,48 @@
   </header>
 
   <main class="page-shell">
-    <section class="hero-card" aria-labelledby="heroHeading">
-      <div class="hero-header">
-        <h1 id="heroHeading" class="hero-title">Streamer VOD to 9:16 Shorts in Minutes</h1>
-        <p class="hero-subtitle">Dan link YouTube de quet Most Replayed + Gemini highlight, chinh start-end truc tiep, sua sub GPU local va xuat MP4 1080x1920.</p>
+    <section class="hero-card workspace-bar" aria-labelledby="heroHeading">
+      <div class="workspace-bar-left">
+        <h1 id="heroHeading" class="hero-title">Streamer VOD to Shorts Workspace</h1>
+        <p id="workspaceSubtitle" class="hero-subtitle">Tao Project theo streamer/chu de, them nhieu link YouTube va cat clip doc 1080x1920.</p>
       </div>
-
-      <form id="analyzeForm" class="analyze-form">
-        <div class="field-group">
-          <label class="field-label" for="youtubeUrlInput">YouTube Streamer URL</label>
-          <input
-            id="youtubeUrlInput"
-            name="youtubeUrl"
-            type="url"
-            class="input-control"
-            placeholder="https://www.youtube.com/watch?v=..."
-            required
-          />
-        </div>
-
-        <div class="field-group">
-          <label class="field-label" for="geminiKeyInput">Gemini API Key (tuy chon, luu local)</label>
-          <input
-            id="geminiKeyInput"
-            name="geminiApiKey"
-            type="password"
-            class="input-control"
-            placeholder="AIza..."
-            autocomplete="off"
-          />
-        </div>
-
-        <button id="analyzeSubmitBtn" type="submit" class="btn btn-primary">
+      <div class="workspace-bar-actions">
+        <button id="heroNewProjectBtn" type="button" class="btn btn-secondary">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M12 3l1.9 5.8L20 10.7l-5.1 3.7L16.8 20 12 16.5 7.2 20l1.9-5.6L4 10.7l6.1-1.9L12 3z" stroke-linejoin="round" />
+            <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" stroke-linejoin="round" />
+            <path d="M12 10v6M9 13h6" stroke-linecap="round" />
           </svg>
-          <span>Analyze Stream</span>
+          <span>New Project</span>
         </button>
-      </form>
+        <button id="heroAddVideoBtn" type="button" class="btn btn-primary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="2" y="5" width="14" height="14" rx="2" />
+            <path d="M16 10l6-3v10l-6-3z" stroke-linejoin="round" />
+          </svg>
+          <span>+ Add Video</span>
+        </button>
+      </div>
     </section>
 
     <section class="studio-grid" aria-label="ClipForge Studio Workspace">
-      <!-- Left Rail: Clips & Batch Export -->
+      <!-- Left Rail: Video Sources, Clips & Batch Export -->
       <aside class="panel" aria-labelledby="clipsHeading">
+        <div class="panel-head">
+          <h2 id="sourcesHeading" class="panel-title">Videos in Project</h2>
+          <button id="openAddVideoBtn" type="button" class="btn btn-primary btn-sm">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+            </svg>
+            <span>+ Add Video</span>
+          </button>
+        </div>
+
+        <ul id="sourceList" class="source-list">
+          <li class="empty-note">Chua co video. Bam + Add Video de them link YouTube.</li>
+        </ul>
+
+        <div class="rail-divider" role="separator"></div>
+
         <div class="panel-head">
           <h2 id="clipsHeading" class="panel-title">Candidate Clips</h2>
           <button id="addManualClipBtn" type="button" class="btn btn-secondary btn-sm" disabled>
@@ -104,7 +109,7 @@
         </div>
 
         <ul id="clipList" class="clip-list">
-          <li class="empty-note">Chua co clip. Hay dan link YouTube phia tren hoac chon project da luu.</li>
+          <li class="empty-note">Chua co clip. Hay chon video hoac bam + Add Video.</li>
         </ul>
 
         <button id="batchExportBtn" type="button" class="btn btn-accent" disabled>
@@ -379,6 +384,95 @@
       </div>
 
       <ul id="publishResultsList" class="publish-results-list"></ul>
+    </div>
+  </div>
+
+  <!-- New Project Modal -->
+  <div id="newProjectModal" class="overlay-backdrop overlay-center hidden" role="dialog" aria-modal="true" aria-labelledby="newProjectHeading">
+    <div class="modal-dialog modal-dialog-sm">
+      <div class="modal-header">
+        <div>
+          <h2 id="newProjectHeading" class="panel-title">Create Workspace Project</h2>
+          <p class="clip-meta">Dat ten project theo streamer hoac chu de (vd: KSI, IShowSpeed).</p>
+        </div>
+        <button id="closeNewProjectModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Dong cua so tao Project">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="newProjectForm" class="publish-form">
+        <div class="field-group">
+          <label class="field-label" for="newProjectNameInput">Project Name</label>
+          <input
+            id="newProjectNameInput"
+            name="name"
+            type="text"
+            class="input-control"
+            maxlength="120"
+            placeholder="KSI, IShowSpeed..."
+            required
+          />
+        </div>
+        <div class="modal-actions">
+          <button id="cancelNewProjectBtn" type="button" class="btn btn-ghost">Cancel</button>
+          <button id="createProjectSubmitBtn" type="submit" class="btn btn-primary">Create Project</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add Video Modal -->
+  <div id="addVideoModal" class="overlay-backdrop overlay-center hidden" role="dialog" aria-modal="true" aria-labelledby="addVideoHeading">
+    <div class="modal-dialog modal-dialog-sm">
+      <div class="modal-header">
+        <div>
+          <h2 id="addVideoHeading" class="panel-title">Add YouTube Video</h2>
+          <p id="addVideoContext" class="clip-meta">Dan link YouTube de quet highlight va them vao project.</p>
+        </div>
+        <button id="closeAddVideoModalBtn" type="button" class="btn btn-ghost btn-sm" aria-label="Dong cua so them Video">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+      </div>
+
+      <form id="analyzeForm" class="publish-form">
+        <div class="field-group">
+          <label class="field-label" for="youtubeUrlInput">YouTube Streamer URL</label>
+          <input
+            id="youtubeUrlInput"
+            name="youtubeUrl"
+            type="url"
+            class="input-control"
+            placeholder="https://www.youtube.com/watch?v=..."
+            required
+          />
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="geminiKeyInput">Gemini API Key (tuy chon, luu local)</label>
+          <input
+            id="geminiKeyInput"
+            name="geminiApiKey"
+            type="password"
+            class="input-control"
+            placeholder="AIza..."
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="modal-actions">
+          <button id="cancelAddVideoBtn" type="button" class="btn btn-ghost">Cancel</button>
+          <button id="analyzeSubmitBtn" type="submit" class="btn btn-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M12 3l1.9 5.8L20 10.7l-5.1 3.7L16.8 20 12 16.5 7.2 20l1.9-5.6L4 10.7l6.1-1.9L12 3z" stroke-linejoin="round" />
+            </svg>
+            <span>Analyze Stream</span>
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 
