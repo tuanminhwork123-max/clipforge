@@ -18,6 +18,7 @@ const state = {
   frameRatio: "16:9",
   batchIds: new Set(),
   toastTimer: null,
+  subSyncTimer: null,
 };
 
 const el = {
@@ -95,6 +96,26 @@ function updateDurationBadge() {
   const start = Number(el.startSecInput.value) || 0;
   const end = Number(el.endSecInput.value) || 0;
   el.activeClipDuration.textContent = `${Math.max(0, end - start).toFixed(1)}s`;
+}
+
+function syncLiveSubtitleFromPlayhead() {
+  const clip = getSelectedClip();
+  if (!clip) return;
+  const cues = collectSubtitlesFromTable(el.subtitleTableBody, clip.subtitles || []);
+  if (!cues.length) {
+    el.liveSubPreview.textContent = "PHU DE DONG SE HIEN THI O DAY";
+    return;
+  }
+  const now = player.getCurrentTime();
+  if (!(now > 0)) return;
+  const startSec = Number(el.startSecInput.value) || 0;
+  const endSec = Math.max(startSec + 0.5, Number(el.endSecInput.value) || startSec + 0.5);
+  const relSec = now - startSec;
+  if (relSec < -0.2 || relSec > (endSec - startSec) + 0.2) {
+    return;
+  }
+  const active = cues.find((c) => relSec >= c.startSec && relSec <= c.endSec);
+  el.liveSubPreview.textContent = active ? active.text : "";
 }
 
 function syncHookPreview() {
@@ -238,6 +259,13 @@ function renderActiveClip() {
     cues: clip.subtitles || [],
     onUpdatePreview: (t) => {
       el.liveSubPreview.textContent = t || "PHU DE DONG SE HIEN THI O DAY";
+    },
+    onSeekCue: (relStart, text) => {
+      const clipStart = Number(el.startSecInput.value) || 0;
+      player.seekTo(clipStart + relStart);
+      if (text) {
+        el.liveSubPreview.textContent = text;
+      }
     },
   });
 
@@ -571,3 +599,6 @@ if (savedKey) {
 refreshHealth();
 refreshProjectsDropdown();
 renderActiveClip();
+if (!state.subSyncTimer) {
+  state.subSyncTimer = setInterval(syncLiveSubtitleFromPlayhead, 150);
+}

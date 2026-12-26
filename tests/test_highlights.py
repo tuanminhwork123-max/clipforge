@@ -339,6 +339,7 @@ def test_find_streamer_highlights_prompt_instructions_and_banned_cliches() -> No
     assert "Bạn có biết" in prompt
     assert "In this video" in prompt
     assert "Did you know" in prompt
+    assert "strictly in natural English" in prompt
     assert "WAIT NO WAY HE JUST DID THAT" in prompt
     assert "90.0" in prompt or "90.0s" in prompt
 

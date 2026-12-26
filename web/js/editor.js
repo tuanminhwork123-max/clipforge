@@ -140,7 +140,7 @@ export function renderHookSuggestions({ container, hookOptions, onPick }) {
   }
 }
 
-export function renderSubtitleTable({ tbody, cues, onUpdatePreview }) {
+export function renderSubtitleTable({ tbody, cues, onUpdatePreview, onSeekCue }) {
   tbody.replaceChildren();
   if (!cues || !cues.length) {
     const tr = document.createElement("tr");
@@ -159,6 +159,12 @@ export function renderSubtitleTable({ tbody, cues, onUpdatePreview }) {
   for (const cue of cues) {
     const tr = document.createElement("tr");
     tr.dataset.cueId = cue.id;
+
+    const triggerSeek = () => {
+      if (typeof onSeekCue === "function") {
+        onSeekCue(Number(startInput.value) || 0, textInput.value || "");
+      }
+    };
 
     const startTd = document.createElement("td");
     const startInput = document.createElement("input");
@@ -187,6 +193,7 @@ export function renderSubtitleTable({ tbody, cues, onUpdatePreview }) {
     textInput.value = cue.text || "";
     textInput.setAttribute("aria-label", `Subtitle text for ${cue.id}`);
     textInput.addEventListener("input", () => onUpdatePreview(textInput.value));
+    tr.addEventListener("click", triggerSeek);
     textTd.appendChild(textInput);
 
     tr.append(startTd, endTd, textTd);
@@ -217,10 +224,11 @@ export function collectSubtitlesFromTable(tbody, existingCues = []) {
 
 export function renderOutputLinks(container, filenames) {
   container.replaceChildren();
+  const cacheBust = Date.now();
   for (const name of filenames.filter(Boolean)) {
     const link = document.createElement("a");
     link.className = "output-link";
-    link.href = `/api/outputs/${encodeURIComponent(name)}`;
+    link.href = `/api/outputs/${encodeURIComponent(name)}?v=${cacheBust}`;
     link.download = name;
     link.textContent = `Download ${name}`;
     container.appendChild(link);

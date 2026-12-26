@@ -40,4 +40,9 @@ def get_output_file(
     if not target.is_file():
         raise AppError(404, "NOT_FOUND", f"Output '{filename}' not found")
 
-    return FileResponse(path=target, media_type="video/mp4", filename=filename)
+    return FileResponse(
+        path=target,
+        media_type="video/mp4",
+        filename=filename,
+        headers={"Cache-Control": "no-store"},
+    )

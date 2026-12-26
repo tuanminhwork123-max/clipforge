@@ -201,16 +201,23 @@ def test_transcribe_segment_groups_words_with_punctuation_and_pause_breaks(tmp_p
         SimpleNamespace(start=4.0, end=5.6, text="Đợi chút được rồi", words=seg3_words),
     ]
 
-    calls: list[tuple[str, int, bool]] = []
+    calls: list[tuple[str, int, bool, str | None]] = []
 
     class FakeModel:
-        def transcribe(self, path: str, *, beam_size: int = 5, word_timestamps: bool = True):
-            calls.append((path, beam_size, word_timestamps))
-            return iter(segments), SimpleNamespace(language="vi")
+        def transcribe(
+            self,
+            path: str,
+            *,
+            language: str | None = None,
+            beam_size: int = 5,
+            word_timestamps: bool = True,
+        ):
+            calls.append((path, beam_size, word_timestamps, language))
+            return iter(segments), SimpleNamespace(language="en")
 
     cues = transcribe_segment(media, whisper_model=FakeModel())
 
-    assert calls == [(str(media), 5, True)]
+    assert calls == [(str(media), 5, True, "en")]
     assert [cue.text for cue in cues] == [
         "w0 w1 w2 w3 w4 w5",
         "w6 w7 w8 w9",

@@ -88,7 +88,7 @@ def _default_subtitle_fetcher(url: str) -> str:
 
 
 def _select_subtitle_track(info_dict: dict[str, Any]) -> dict[str, Any] | None:
-    """Choose the best subtitle track, preferring manual English JSON3 over auto VTT."""
+    """Choose the best English subtitle track, preferring manual JSON3 over auto VTT."""
     for source_key in ("subtitles", "automatic_captions"):
         tracks_by_lang = info_dict.get(source_key)
         if not isinstance(tracks_by_lang, dict) or not tracks_by_lang:
@@ -96,16 +96,17 @@ def _select_subtitle_track(info_dict: dict[str, Any]) -> dict[str, Any] | None:
 
         lang_candidates = [
             lang
-            for lang in ("en", "en-US", "en-GB")
+            for lang in ("en", "en-US", "en-GB", "en-orig")
             if lang in tracks_by_lang
         ]
         lang_candidates.extend(
             lang
             for lang in tracks_by_lang
-            if lang.startswith("en") and lang not in lang_candidates
+            if (lang.lower() == "en" or lang.lower().startswith("en-"))
+            and lang not in lang_candidates
         )
         if not lang_candidates:
-            lang_candidates = list(tracks_by_lang.keys())
+            continue
 
         for ext in ("json3", "vtt"):
             for lang in lang_candidates:

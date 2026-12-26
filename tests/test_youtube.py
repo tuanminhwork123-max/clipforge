@@ -143,6 +143,36 @@ def test_parse_heatmap_and_transcript_with_vtt_and_fallback_resilience() -> None
     assert broken_transcript == []
 
 
+def test_parse_heatmap_and_transcript_locks_english_and_skips_arabic() -> None:
+    ar_sub = {
+        "id": "vid1",
+        "subtitles": {"ar": [{"ext": "json3", "url": "https://subs.test/ar.json3"}]},
+        "automatic_captions": {
+            "ar": [{"ext": "json3", "url": "https://subs.test/ar_auto.json3"}],
+            "en": [{"ext": "json3", "url": "https://subs.test/en_auto.json3"}],
+        },
+    }
+    fetched: list[str] = []
+
+    def fake_fetcher(url: str) -> str:
+        fetched.append(url)
+        return json.dumps({"events": [{"tStartMs": 1000, "dDurationMs": 1000, "segs": [{"utf8": "Hello"}]}]})
+
+    _, transcript = parse_heatmap_and_transcript(ar_sub, subtitle_fetcher=fake_fetcher)
+    assert fetched == ["https://subs.test/en_auto.json3"]
+    assert transcript == [{"startSec": 1.0, "endSec": 2.0, "text": "Hello"}]
+
+    ar_only = {
+        "id": "vid2",
+        "subtitles": {"ar": [{"ext": "json3", "url": "https://subs.test/ar.json3"}]},
+        "automatic_captions": {"ar": [{"ext": "json3", "url": "https://subs.test/ar_auto.json3"}]},
+    }
+    fetched.clear()
+    _, ar_only_transcript = parse_heatmap_and_transcript(ar_only, subtitle_fetcher=fake_fetcher)
+    assert fetched == []
+    assert ar_only_transcript == []
+
+
 def test_fetch_video_context_uses_ydl_without_downloading() -> None:
     captured: dict[str, Any] = {}
 

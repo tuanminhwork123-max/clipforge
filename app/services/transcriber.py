@@ -131,7 +131,9 @@ def transcribe_segment(
         model, device_used = _get_whisper_model(model_name)
 
     try:
-        segments, _info = model.transcribe(audio_input, beam_size=5, word_timestamps=True)
+        segments, _info = model.transcribe(
+            audio_input, language="en", beam_size=5, word_timestamps=True
+        )
         segment_list = list(segments)
     except AppError:
         raise
@@ -140,7 +142,7 @@ def transcribe_segment(
             cpu_model, _ = _get_whisper_model(model_name, force_cpu=True)
             try:
                 segments, _info = cpu_model.transcribe(
-                    audio_input, beam_size=5, word_timestamps=True
+                    audio_input, language="en", beam_size=5, word_timestamps=True
                 )
                 segment_list = list(segments)
             except Exception as cpu_exc:

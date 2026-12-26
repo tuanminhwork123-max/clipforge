@@ -76,7 +76,8 @@ def _build_prompt(meta: VideoMetadata, max_clips: int, transcript_lines: list[st
         "Rules:\n"
         "- Prioritize YouTube Most Replayed heatmap peaks combined with transcript chaos, hype reactions, laughter, rage, or punchlines.\n"
         "- Target 60-120s segments (staying strictly inside [0, duration] when duration is known).\n"
-        "- For each clip, write 3 short (5-10 words each) streamer-native hookOptions that match the stream's language and trigger instant curiosity.\n"
+        "- Write ALL titles, reasons, and hookOptions strictly in natural English (never Arabic or other languages).\n"
+        "- For each clip, write 3 short (5-10 words each) streamer-native hookOptions that trigger instant curiosity.\n"
         '- Strictly BAN AI clichés in hookOptions such as "Bạn có biết", "In this video", and "Did you know".\n'
         "- Score each clip viralScore from 0 to 100 and explain the peak/punchline concisely in reason.\n\n"
         f"Most Replayed Heatmap:\n{heatmap_block}\n\n"
