@@ -396,11 +396,14 @@ def test_parse_heatmap_and_json3_handles_non_finite_and_null_fields() -> None:
 def test_ytdlp_cookie_options_file_browser_and_missing_file(tmp_path: Path) -> None:
     captured: list[dict[str, Any]] = []
     cookies_file = tmp_path / "youtube_cookies.txt"
-    cookies_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    orig_content = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tGPS\t1\n"
+    cookies_file.write_text(orig_content, encoding="utf-8")
     out_file = tmp_path / "seg.mp4"
+    seen_cookie_contents: list[str] = []
 
     class CaptureYDL:
         def __init__(self, opts: dict[str, Any]) -> None:
+            self.opts = opts
             captured.append(opts)
 
         def __enter__(self) -> CaptureYDL:
@@ -411,9 +414,17 @@ def test_ytdlp_cookie_options_file_browser_and_missing_file(tmp_path: Path) -> N
 
         def extract_info(self, _url: str, download: bool = False) -> dict[str, Any]:
             assert download is False
+            cf = self.opts.get("cookiefile")
+            if cf:
+                seen_cookie_contents.append(Path(cf).read_text(encoding="utf-8"))
+                Path(cf).write_text("MUTATED_BY_YTDLP", encoding="utf-8")
             return {"id": "dQw4w9WgXcQ", "title": "Test", "duration": 60}
 
         def download(self, _urls: list[str]) -> int:
+            cf = self.opts.get("cookiefile")
+            if cf:
+                seen_cookie_contents.append(Path(cf).read_text(encoding="utf-8"))
+                Path(cf).write_text("MUTATED_BY_YTDLP", encoding="utf-8")
             out_file.write_bytes(b"mp4")
             return 0
 
@@ -422,7 +433,11 @@ def test_ytdlp_cookie_options_file_browser_and_missing_file(tmp_path: Path) -> N
         ydl_factory=CaptureYDL,
         cookies_file=str(cookies_file),
     )
-    assert captured[-1]["cookiefile"] == str(cookies_file)
+    meta_cf = Path(captured[-1]["cookiefile"])
+    assert str(meta_cf) != str(cookies_file)
+    assert not meta_cf.exists()
+    assert seen_cookie_contents[-1] == orig_content
+    assert cookies_file.read_text(encoding="utf-8") == orig_content
     assert captured[-1]["ignore_no_formats_error"] is True
     assert "node" in captured[-1]["js_runtimes"]
     assert "ejs:github" in captured[-1]["remote_components"]
@@ -437,7 +452,11 @@ def test_ytdlp_cookie_options_file_browser_and_missing_file(tmp_path: Path) -> N
         ydl_factory=CaptureYDL,
         cookies_file=str(cookies_file),
     )
-    assert captured[-1]["cookiefile"] == str(cookies_file)
+    dl_cf = Path(captured[-1]["cookiefile"])
+    assert str(dl_cf) != str(cookies_file)
+    assert not dl_cf.exists()
+    assert seen_cookie_contents[-1] == orig_content
+    assert cookies_file.read_text(encoding="utf-8") == orig_content
     assert "node" in captured[-1]["js_runtimes"]
     assert "ejs:github" in captured[-1]["remote_components"]
 

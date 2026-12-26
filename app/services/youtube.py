@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import html
 import json
@@ -7,7 +8,9 @@ import math
 import os
 from pathlib import Path
 import re
-from typing import Any, Callable
+import shutil
+import tempfile
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
@@ -224,12 +227,13 @@ def parse_heatmap_and_transcript(
     return heatmap, transcript
 
 
-def _apply_cookie_opts(
+@contextmanager
+def _scoped_cookie_opts(
     ydl_opts: dict[str, Any],
     cookies_file: str = "",
     cookies_from_browser: str = "",
-) -> None:
-    """Attach yt-dlp cookiefile or cookiesfrombrowser options when configured."""
+) -> Iterator[None]:
+    """Copy cookiefile to a temp path for yt-dlp so the source file is never overwritten."""
     file_val = cookies_file.strip()
     if file_val:
         cookie_path = Path(file_val).expanduser()
@@ -239,7 +243,16 @@ def _apply_cookie_opts(
                 "CONFIG_ERROR",
                 f"YTDLP_COOKIES_FILE not found: {cookie_path}",
             )
-        ydl_opts["cookiefile"] = str(cookie_path)
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as tmp:
+                tmp_path = tmp.name
+            shutil.copyfile(cookie_path, tmp_path)
+            ydl_opts["cookiefile"] = tmp_path
+            yield
+        finally:
+            if tmp_path:
+                Path(tmp_path).unlink(missing_ok=True)
         return
 
     browser_val = cookies_from_browser.strip()
@@ -247,6 +260,7 @@ def _apply_cookie_opts(
         parts = tuple(p for p in (seg.strip() for seg in browser_val.split(":")) if p)
         if parts:
             ydl_opts["cookiesfrombrowser"] = parts
+    yield
 
 
 def fetch_video_context(
@@ -273,16 +287,16 @@ def fetch_video_context(
         "writeautomaticsub": True,
         "skip_download": True,
     }
-    _apply_cookie_opts(
-        ydl_opts,
-        cookies_file=cookies_file,
-        cookies_from_browser=cookies_from_browser,
-    )
     factory = ydl_factory or yt_dlp.YoutubeDL
 
     try:
-        with factory(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
+        with _scoped_cookie_opts(
+            ydl_opts,
+            cookies_file=cookies_file,
+            cookies_from_browser=cookies_from_browser,
+        ):
+            with factory(ydl_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
     except AppError:
         raise
     except Exception as exc:
@@ -365,16 +379,16 @@ def download_clip_segment(
     bin_dir = _ensure_ffmpeg_in_path(ffmpeg_path)
     if bin_dir:
         ydl_opts["ffmpeg_location"] = bin_dir
-    _apply_cookie_opts(
-        ydl_opts,
-        cookies_file=cookies_file,
-        cookies_from_browser=cookies_from_browser,
-    )
 
     factory = ydl_factory or yt_dlp.YoutubeDL
     try:
-        with factory(ydl_opts) as ydl:
-            ydl.download([url])
+        with _scoped_cookie_opts(
+            ydl_opts,
+            cookies_file=cookies_file,
+            cookies_from_browser=cookies_from_browser,
+        ):
+            with factory(ydl_opts) as ydl:
+                ydl.download([url])
     except AppError:
         raise
     except Exception as exc:
